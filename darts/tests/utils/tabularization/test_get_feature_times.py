@@ -870,7 +870,7 @@ class TestGetFeatureTimes:
         with pytest.raises(ValueError) as err:
             _get_feature_times(target_series=target, is_training=False)
         assert (
-            "At least one of `lags`, `lags_future_covariates` or `lags_past_covariates` must be not None."
+            "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` must be not None."
             == str(err.value)
         )
 

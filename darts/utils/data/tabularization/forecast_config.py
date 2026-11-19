@@ -1,13 +1,12 @@
 """
-Forecast configuration.
------------------------
+Forecast configuration
+----------------------
 
 Configuration shared by the tabularization, model and historical-forecast layers. It owns the
 parsed lags and the output-chunk strategy, and resolves the lags in place against the components
 of the actual series.
 
-Build it directly with the same arguments as ``SKLearnModel``. ``ForecastConfig`` is part of the
-public tabularization API.
+Build it directly with the same arguments as ``SKLearnModel``.
 """
 
 from __future__ import annotations
@@ -18,6 +17,8 @@ from dataclasses import dataclass
 from darts.logging import raise_log
 from darts.utils.data.tabularization.lags import (
     _LAGS_ARG_NAMES,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
     Lags,
     LagsKind,
 )
@@ -28,6 +29,8 @@ from darts.utils.data.tabularization.output_chunk import (
 )
 
 
+# TODO: should be regular class?
+# TODO: should static covaraites also be handled in here so we have lagged feature names here?
 @dataclass(init=False)
 class ForecastConfig:
     """Configuration of a tabularized forecasting model.
@@ -54,7 +57,8 @@ class ForecastConfig:
         If a list of integers, each value must be < 0. Uses only the specified values as lags.
         If a dictionary, the keys correspond to the `series` component names (of the first series when
         using multiple series) and the values correspond to the component lags (integer or list of integers). The
-        key 'default_lags' can be used to provide default lags for un-specified components.
+        key 'default_lags' can be used to provide default lags for un-specified components. Raises and error when
+        resolving if some components are missing and the 'default_lags' key is not provided.
     lags_past_covariates
         Lagged `past_covariates` values used as features.
         If an integer, must be > 0. Uses the last `n=lags_past_covariates` past lags; e.g. `(-1, -2, ..., -lags)`,
@@ -63,7 +67,8 @@ class ForecastConfig:
         If a list of integers, each value must be < 0. Uses only the specified values as lags.
         If a dictionary, the keys correspond to the `past_covariates` component names (of the first series when
         using multiple series) and the values correspond to the component lags (integer or list of integers). The
-        key 'default_lags' can be used to provide default lags for un-specified components.
+        key 'default_lags' can be used to provide default lags for un-specified components. Raises and error when
+        resolving if some components are missing and the 'default_lags' key is not provided.
     lags_future_covariates
         Lagged `future_covariates` values used as features. The lags are always relative to the first step in the
         output chunk, even when `output_chunk_shift > 0`.
@@ -73,7 +78,8 @@ class ForecastConfig:
         If a list of integers, uses only the specified values as lags.
         If a dictionary, the keys correspond to the `future_covariates` component names (of the first series when
         using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
-        'default_lags' can be used to provide default lags for un-specified components.
+        'default_lags' can be used to provide default lags for un-specified components. Raises and error when
+        resolving if some components are missing and the 'default_lags' key is not provided.
     output_chunk_length
         Number of time steps predicted at once (per chunk) by the model. Default: ``1``.
     output_chunk_shift
@@ -112,13 +118,25 @@ class ForecastConfig:
 
     def __init__(
         self,
-        lags: object | None = None,
-        lags_past_covariates: object | None = None,
-        lags_future_covariates: object | None = None,
+        lags: LAGS_TYPE | None = None,
+        lags_past_covariates: LAGS_TYPE | None = None,
+        lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         multi_models: bool | None = True,
     ):
+        if (
+            lags is None
+            and lags_past_covariates is None
+            and lags_future_covariates is None
+        ):
+            raise_log(
+                ValueError(
+                    "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` "
+                    "must be not None."
+                )
+            )
+
         self.target = None if lags is None else Lags.parse(lags, kind="target")
         self.past = (
             None
@@ -131,6 +149,7 @@ class ForecastConfig:
             else Lags.parse(lags_future_covariates, kind="future")
         )
 
+        # TODO: maybe we could add the shift to the lags logic?
         # `output_chunk_shift` is applied exactly once, at construction time.
         if self.future is not None and output_chunk_shift:
             self.future = self.future.shifted(output_chunk_shift)
@@ -142,17 +161,8 @@ class ForecastConfig:
         )
         self.strategy = strategy_cls(output_chunk_length)
         self.output_chunk_shift = output_chunk_shift
-        self._validate()
 
-    def _validate(self) -> None:
-        if self.target is None and self.past is None and self.future is None:
-            raise_log(
-                ValueError(
-                    "At least one of `lags`, `lags_future_covariates` or "
-                    "`lags_past_covariates` must be not None."
-                )
-            )
-
+    # TODO: make resolve rely on TimeSeriesLike
     def resolve(
         self,
         target_components: Sequence[str],
@@ -210,6 +220,7 @@ class ForecastConfig:
                     )
                 )
             try:
+                # TODO: why not make lags mutable on resolve in place rather than using here private methods?
                 mappings.append((lags, lags._resolve_mapping(kind_components)))
             except ValueError as exc:
                 errors.append(str(exc))
@@ -242,6 +253,7 @@ class ForecastConfig:
         lags = self.lags_for(kind)
         return None if lags is None else lags.extreme_lags
 
+    # TODO: not sure why this one is needed
     def resolved_per_component(
         self, kind: LagsKind
     ) -> dict[str, tuple[int, ...]] | None:

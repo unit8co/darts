@@ -1,5 +1,5 @@
 """
-Lagged data containers.
+Lagged data containers
 -----------------------
 
 Internal container returned by the config-driven tabularization core. It keeps the

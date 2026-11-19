@@ -2,10 +2,7 @@
 Data Tabularization Methods
 ---------------------------
 
-Tabularization methods to convert time series data into tabular format for usage with
-SKLearn-like models. The config-first helpers (``create_lagged_*``) are public and exported from
-``darts.utils.data.tabularization``; ``add_static_covariates_to_lagged_data`` and the
-time-window utilities keep their existing signatures. The remaining helpers are internal.
+Tabularization methods to convert time series data into tabular format for usage with SKLearn-like models.
 """
 
 import copy
@@ -13,7 +10,7 @@ import warnings
 from collections.abc import Sequence
 from functools import reduce
 from math import inf
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -24,13 +21,11 @@ from darts.logging import raise_log
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
 from darts.utils.data.tabularization.data import LaggedData
 from darts.utils.data.tabularization.features import LaggedFeatures
+from darts.utils.data.tabularization.forecast_config import ForecastConfig
+from darts.utils.data.tabularization.lags import Lags
 from darts.utils.data.utils import _process_sample_weight
 from darts.utils.ts_utils import get_single_series, series2seq
 from darts.utils.utils import n_steps_between
-
-if TYPE_CHECKING:
-    from darts.utils.data.tabularization.forecast_config import ForecastConfig
-    from darts.utils.data.tabularization.lags import Lags
 
 NP_2_OR_ABOVE = int(np.__version__.split(".")[0]) >= 2
 STABLE_SORT_KWARGS = {"stable": True} if NP_2_OR_ABOVE else {"kind": "stable"}
@@ -43,7 +38,7 @@ _FUTURE_COV = "future_covariates"
 
 
 def _create_lagged_data_from_config(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -63,6 +58,7 @@ def _create_lagged_data_from_config(
     The config is used as is (it is not resolved against the series). The features are returned as plain arrays;
     only the public helpers wrap them in :class:`LaggedFeatures`.
     """
+    # TODO: why do we not just resolve in here if it's not resolved yet? (instead of in downstream methods)
     if is_training and (target_series is None):
         raise_log(
             ValueError("Must specify `target_series` if `is_training = True`."),
@@ -89,10 +85,12 @@ def _create_lagged_data_from_config(
     # process / check sample weight and generate series in case of built-in weight generator
     sample_weight = _process_sample_weight(sample_weight, target_series)
 
+    # TODO: move away from string-based lag names?
     lags_passed_as_dict = any(
         config.is_component_specific(kind) for kind in ("target", "past", "future")
     )
     if (not use_moving_windows) and lags_passed_as_dict:
+        # TODO: we can for sure handle this more nicely by having and repr-like method in Lags
         received = []
         for kind in ("target", "past", "future"):
             lags_i = config.lags_for(kind)
@@ -123,6 +121,7 @@ def _create_lagged_data_from_config(
     }
 
     # lags are identical for multiple series: pre-compute lagged features and reordered lagged features
+    # TODO: handle this maybe when resolving the lags?
     lags_extract, lags_order = _get_lagged_indices(config)
 
     X, y, times, sample_weights = [], [], [], []
@@ -226,11 +225,11 @@ def _series_components(series: TimeSeriesLike | None) -> Sequence[str] | None:
 
 
 def _resolve_public_config(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None,
     past_covariates: TimeSeriesLike | None,
     future_covariates: TimeSeriesLike | None,
-) -> "ForecastConfig":
+) -> ForecastConfig:
     """Resolve a copy of the config against the components of the series passed to a public helper.
 
     The caller's config is never modified, so the same config can be reused with other series.
@@ -252,7 +251,7 @@ def _resolve_public_config(
 
 
 def create_lagged_data(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -540,7 +539,7 @@ def create_lagged_data(
 
 
 def create_lagged_training_data(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -685,7 +684,7 @@ def create_lagged_training_data(
 
 
 def create_lagged_prediction_data(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -802,8 +801,9 @@ def create_lagged_prediction_data(
     return X, times
 
 
+# TODO: I think this should be part of one of the new classes
 def create_lagged_component_names(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -1028,7 +1028,7 @@ def add_static_covariates_to_lagged_data(
 
 
 def _create_lagged_component_names(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -1104,7 +1104,7 @@ def _create_lagged_component_names(
     return lagged_feature_names, label_feature_names
 
 
-def _get_lagged_indices(config: "ForecastConfig"):
+def _get_lagged_indices(config: ForecastConfig):
     """Computes and returns:
 
     - the lagged feature indices for extraction from windows
@@ -1147,7 +1147,7 @@ def _create_lagged_data_by_moving_window(
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    config: "ForecastConfig",
+    config: ForecastConfig,
     lags_extract: list[np.ndarray | None],
     lags_order: list[np.ndarray | None],
     max_samples_per_ts: int | None,
@@ -1367,7 +1367,7 @@ def _create_lagged_data_by_intersecting_times(
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    config: "ForecastConfig",
+    config: ForecastConfig,
     max_samples_per_ts: int | None,
     check_inputs: bool,
     is_training: bool,
@@ -1515,7 +1515,7 @@ def _create_lagged_data_autoregression(
     last_step_shift: int,
     series_matrix: np.ndarray,
     covariate_matrices: dict[str, np.ndarray],
-    config: "ForecastConfig",
+    config: ForecastConfig,
     uses_static_covariates: bool,
     last_static_covariates_shape: tuple[int, int] | None,
     num_samples: int,
@@ -1616,7 +1616,7 @@ MaxLags = tuple[int | None, int | None, int | None]
 
 
 def _get_feature_times(
-    config: "ForecastConfig",
+    config: ForecastConfig,
     target_series: TimeSeries | None = None,
     past_covariates: TimeSeries | None = None,
     future_covariates: TimeSeries | None = None,

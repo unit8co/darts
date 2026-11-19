@@ -1,11 +1,10 @@
 """
-Output-chunk strategies.
-------------------------
+Output-chunk strategies
+-----------------------
 
 Internal strategies that define how a forecast horizon and target components map to the estimators
 of a multi-output model. They are independent from the model so they can be reused by
-``get_estimator()`` and the optimized historical forecasts. This module is not part of the public
-Darts API.
+``get_estimator()`` and the optimized historical forecasts.
 """
 
 from __future__ import annotations

@@ -70,6 +70,7 @@ from darts.logging import get_logger, raise_deprecation_warning, raise_log
 from darts.models.forecasting.forecasting_model import GlobalForecastingModel
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils.data.tabularization.forecast_config import ForecastConfig
+from darts.utils.data.tabularization.lags import FUTURE_LAGS_TYPE, LAGS_TYPE
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_component_names,
     _create_lagged_data_autoregression,
@@ -92,9 +93,6 @@ from darts.utils.ts_utils import get_single_series, seq2series, series2seq
 from darts.utils.utils import ModelType, random_method
 
 logger = get_logger(__name__)
-
-LAGS_TYPE = int | list[int] | dict[str, int | list[int]]
-FUTURE_LAGS_TYPE = tuple[int, int] | list[int] | dict[str, tuple[int, int] | list[int]]
 
 
 class SKLearnModel(GlobalForecastingModel):
@@ -513,9 +511,7 @@ class SKLearnModel(GlobalForecastingModel):
             )
             return model
 
-        # TODO: double-check estimator_index due to new parameter-specific multioutput
-        #  before first idx_estimator was
-        #  `self.multi_models * self.input_dim["target"] * horizon + target_dim`
+        # TODO: integrate parameter idx into `estimator_index`
         n_params = len(model.param_estimators)
         idx_estimator = strategy.estimator_index(
             horizon, target_dim, self.input_dim["target"]

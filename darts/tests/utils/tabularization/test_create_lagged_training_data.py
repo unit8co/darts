@@ -2154,7 +2154,7 @@ class TestCreateLaggedTrainingData:
                     output_chunk_shift=0,
                 )
             assert (
-                "At least one of `lags`, `lags_future_covariates` or `lags_past_covariates` must be not None."
+                "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` must be not None."
                 == str(err.value)
             )
 

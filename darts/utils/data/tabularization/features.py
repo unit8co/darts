@@ -1,11 +1,9 @@
 """
-Lagged feature container.
--------------------------
+Lagged feature container
+------------------------
 
 Container returned by the public tabularization helpers for the lagged features matrix. The model and the
 tabularization core work with plain arrays; only the public helpers wrap them.
-
-``LaggedFeatures`` is part of the public tabularization API.
 """
 
 from __future__ import annotations
