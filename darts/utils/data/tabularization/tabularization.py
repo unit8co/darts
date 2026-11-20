@@ -523,6 +523,8 @@ def create_lagged_data(
         stride=stride,
         show_warnings=show_warnings,
     )
+
+    # TODO: why not simply return the `data` as is?? also in any other related function below
     # only the public helpers wrap the features; the model works with the plain arrays
     X = (
         LaggedFeatures(data.X)
@@ -801,7 +803,7 @@ def create_lagged_prediction_data(
     return X, times
 
 
-# TODO: I think this should be part of one of the new classes
+# TODO: I think this should handled internally by the new classes (forecast config, lags, ...) via resolve?
 def create_lagged_component_names(
     config: ForecastConfig,
     target_series: TimeSeriesLike | None = None,
@@ -925,6 +927,7 @@ def create_lagged_component_names(
     )
 
 
+# TODO: why not pass `LaggedData` as `data` (replacing the `features`) and then return that new `LaggedData`?
 def add_static_covariates_to_lagged_data(
     features: LaggedFeatures | np.ndarray | Sequence[LaggedFeatures | np.ndarray],
     target_series: TimeSeriesLike,
@@ -1431,6 +1434,8 @@ def _create_lagged_data_by_intersecting_times(
     for i, (series_i, lags_i, min_lag_i) in enumerate(
         zip(
             [target_series, past_covariates, future_covariates],
+            # TODO: according to upstream functions, the lags cannot be component-specific, so we only use `shared`
+            #  lags here
             [
                 None if config.lags_for(kind) is None else config.lags_for(kind).shared
                 for kind in ("target", "past", "future")
@@ -1559,23 +1564,23 @@ def _create_lagged_data_autoregression(
     # concatenate retrieved lags
     X = np.concatenate(X, axis=1)
 
-    if uses_static_covariates:
-        # Need to split up `X` into three equally-sized sub-blocks
-        # corresponding to each timeseries in `series`, so that
-        # static covariates can be added to each block; valid since
-        # each block contains same number of observations:
-        X = np.split(X, series_length, axis=0)
-        X, _ = add_static_covariates_to_lagged_data(
-            features=X,
-            target_series=target_series,
-            uses_static_covariates=uses_static_covariates,
-            last_shape=last_static_covariates_shape,
-        )
+    if not uses_static_covariates:
+        return X
 
-        # concatenate retrieved lags
-        X = np.concatenate(X, axis=0)
+    # Need to split up `X` into three equally-sized sub-blocks
+    # corresponding to each timeseries in `series`, so that
+    # static covariates can be added to each block; valid since
+    # each block contains same number of observations:
+    X = np.split(X, series_length, axis=0)
+    X, _ = add_static_covariates_to_lagged_data(
+        features=X,
+        target_series=target_series,
+        uses_static_covariates=uses_static_covariates,
+        last_shape=last_static_covariates_shape,
+    )
 
-    return X
+    # concatenate retrieved lags
+    return np.concatenate(X, axis=0)
 
 
 def _extract_component_lags_autoregression(
@@ -1764,6 +1769,8 @@ def _get_feature_times(
     for name_i, series_i, lags_i in zip(
         [_TARGET, _PAST_COV, _FUTURE_COV],
         [target_series, past_covariates, future_covariates],
+        # TODO: it's a bit annoying to have mixed names e.g. `_TARGET`, and "target", would be nice to find a
+        #  unified solution that is also references by variable rather than string directly
         [config.lags_for(kind) for kind in ("target", "past", "future")],
     ):
         if series_i is not None:
@@ -1779,6 +1786,7 @@ def _get_feature_times(
         lags_specified = lags_i is not None
         is_label_series = is_training and name_i == _TARGET
         times_i = series_i.time_index if series_specified else None
+        # TODO: as mentioned in `Lags`, I believe this is identical to calling `lags_i.extreme_lags`
         lags_extent = lags_i.resolved_extreme_lags if lags_specified else None
         max_lag_i = -lags_extent[0] if lags_specified else None
         min_lag_i = -lags_extent[1] if lags_specified else None
@@ -2133,7 +2141,7 @@ def _all_equal_freq(*series: TimeSeries | None) -> bool:
 
 def _check_series_length(
     series: TimeSeries,
-    lags: "Lags | None",
+    lags: Lags | None,
     output_chunk_length: int,
     output_chunk_shift: int,
     is_training: bool,
@@ -2145,9 +2153,11 @@ def _check_series_length(
     is_target = name == _TARGET
     is_label_series = is_training and is_target
     lags_specified = lags is not None
+
     if not (is_label_series or lags_specified):
         return
 
+    # TODO: same thing here as mentioned before where this is equal to `lags.extreme_lags`
     lags_extent = lags.resolved_extreme_lags if lags_specified else None
     if is_label_series:
         minimum_len = (
