@@ -31,7 +31,11 @@ _DEFAULT_LAGS_KEY = "default_lags"
 T = TypeVar("T")
 
 
-# TODO: maybe this should rather be a regular mutable class (with `resolve()` and `shift()` mutating the object)?
+# TODO: maybe this should rather be a regular mutable class (with `resolve()` mutating the object)?
+# TODO: maybe rename `resolve()` to `fit()` to conform with other Darts classes?
+# TODO: should shift be an input parameter and the lags are shifted at creation instead of having a `shift()` method?
+
+
 @dataclass
 class Lags:
     """Semantic representation of the lags of one variate.

@@ -36,6 +36,9 @@ _TARGET = "target_series"
 _PAST_COV = "past_covariates"
 _FUTURE_COV = "future_covariates"
 
+# TODO: should we rather resolve / fit the ForecastConfig in `_create_lagged_data_from_config` in case
+#  it wasn't resolved / fitted yet? Then we don't have to do this in multiple places anymore
+
 
 def _create_lagged_data_from_config(
     config: ForecastConfig,

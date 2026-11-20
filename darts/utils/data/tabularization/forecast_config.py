@@ -28,9 +28,17 @@ from darts.utils.data.tabularization.output_chunk import (
     RecursiveOutputStrategy,
 )
 
+# TODO: maybe this should rather be a regular mutable class (with `resolve()` mutating the object)?
+# TODO: maybe rename `resolve()` to `fit()` to conform with other Darts API?
+# TODO: maybe make `resolve()` / `fit()` expect `TimeSeriesLike | None` as inputs to conform with other Darts API?
+# TODO: should shift be an input parameter and the lags are shifted at creation instead of having a `shift()` method?
+# TODO: should create lagged component / feature / label names be handled here as part of ForecastConfig instead of
+#  living in tabularization? Might be cleaner
+# TODO: should static covariates (e.g. `use_static_covariates`) also be handled in here so we have lagged feature
+#  names here?
+# TODO: should likelihood also be handled in here (e.g. passed to the OutputChunkStrategy, see the notes there as well)
 
-# TODO: should be regular class?
-# TODO: should static covaraites also be handled in here so we have lagged feature names here?
+
 @dataclass(init=False)
 class ForecastConfig:
     """Configuration of a tabularized forecasting model.

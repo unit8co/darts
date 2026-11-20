@@ -14,6 +14,8 @@ from abc import ABC, abstractmethod
 from darts.logging import raise_log
 
 
+# TODO: should likelihood also be handled in here so we know about the estimator index for the likelihood parameters?
+#  (e.g. for now only likelihood="quantile" affects the estimator indices
 class OutputChunkStrategy(ABC):
     """How output positions are assigned to estimators.
 
