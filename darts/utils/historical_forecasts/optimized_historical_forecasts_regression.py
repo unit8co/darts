@@ -3,9 +3,11 @@ Optimized Historical Forecasts for SKLearnModel
 -----------------------------------------------
 """
 
+from __future__ import annotations
+
 import inspect
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -19,9 +21,12 @@ from darts.utils.data.tabularization.tabularization import (
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
 from darts.utils.utils import generate_index
 
+if TYPE_CHECKING:
+    from darts.models.forecasting.sklearn_model import SKLearnModel
+
 
 def _optimized_historical_forecasts_regression(
-    model,
+    model: SKLearnModel,
     series: Sequence[TimeSeries],
     past_covariates: Sequence[TimeSeries] | None = None,
     future_covariates: Sequence[TimeSeries] | None = None,
@@ -65,20 +70,18 @@ def _optimized_historical_forecasts_regression(
     multi_models = model.multi_models
     output_chunk_length = model.output_chunk_length
     output_chunk_shift = model.output_chunk_shift
-    config = model._config
+    config = model.config
 
     # get target lags and X positions for auto-regression
     target_lags_obj = config.lags_for("target")
-    extreme_target_lags = config.extreme_lags("target")
-    if extreme_target_lags is not None:
-        # the lags resolved in `fit()` cover every target component, for both shared and
-        # component-specific lags
+    if target_lags_obj is not None:
+        min_lag, max_lag = target_lags_obj.extreme_lags
         target_lags = list(target_lags_obj.resolved_per_component.values())
 
         # map which target component lag belongs to which position in X
         counter = 0
         target_lag_positions = [[] for _ in range(len(target_lags))]
-        for lag in range(min(extreme_target_lags), max(extreme_target_lags) + 1):
+        for lag in range(min_lag, max_lag + 1):
             for comp_idx, comp_lags in enumerate(target_lags):
                 if lag in comp_lags:
                     target_lag_positions[comp_idx].append(counter)

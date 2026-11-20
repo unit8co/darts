@@ -159,7 +159,7 @@ class SKLearnShapAdapter(ShapAdapter):
     ) -> tuple[np.ndarray, pd.Index]:
         # use the fitted model's config as is: re-resolving it against the input series
         # would change the model's state
-        config = self.model._config
+        config = self.model.config
         data = _create_lagged_data_from_config(
             config,
             target_series=series if config.has_lags("target") else None,

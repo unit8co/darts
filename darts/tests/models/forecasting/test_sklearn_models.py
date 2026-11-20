@@ -48,7 +48,7 @@ from darts.utils.utils import generate_index
 
 
 def legacy_lags(model, kind):
-    lags = model._config.lags_for(kind)
+    lags = model.config.lags_for(kind)
     if lags is None:
         return None
     return lags.extreme_lags if lags.is_component_specific else lags.shared
@@ -493,8 +493,8 @@ class TestSKLearnModels:
         # TESTING SINGLE INT
         # testing lags
         model_instance = model(lags=5, multi_models=mode)
-        assert model_instance._config.extreme_lags("target") == (-5, -1)
-        assert model_instance._config.lags_for("target").shared == (
+        assert model_instance.config.extreme_lags("target") == (-5, -1)
+        assert model_instance.config.lags_for("target").shared == (
             -5,
             -4,
             -3,
@@ -503,50 +503,50 @@ class TestSKLearnModels:
         )
         # testing lags_past_covariates
         model_instance = model(lags=None, lags_past_covariates=3, multi_models=mode)
-        assert model_instance._config.extreme_lags("past") == (-3, -1)
+        assert model_instance.config.extreme_lags("past") == (-3, -1)
         # lags_future covariates does not support SINGLE INT
 
         # TESTING TUPLE of int, only supported by lags_future_covariates
         model_instance = model(
             lags=None, lags_future_covariates=(3, 5), multi_models=mode
         )
-        assert model_instance._config.extreme_lags("future") == (-3, 4)
-        assert model_instance._config.lags_for("future").shared == tuple(range(-3, 5))
+        assert model_instance.config.extreme_lags("future") == (-3, 4)
+        assert model_instance.config.lags_for("future").shared == tuple(range(-3, 5))
 
         # TESTING LIST of int
         # lags
         values = [-5, -3, -1]
         model_instance = model(lags=values, multi_models=mode)
-        assert model_instance._config.lags_for("target").shared == tuple(values)
+        assert model_instance.config.lags_for("target").shared == tuple(values)
         # testing lags_past_covariates
         model_instance = model(lags_past_covariates=values, multi_models=mode)
-        assert model_instance._config.lags_for("past").shared == tuple(values)
+        assert model_instance.config.lags_for("past").shared == tuple(values)
         # testing lags_future_covariates
         values = [-5, -1, 5]
         model_instance = model(lags_future_covariates=values, multi_models=mode)
-        assert model_instance._config.lags_for("future").shared == tuple(values)
+        assert model_instance.config.lags_for("future").shared == tuple(values)
 
         # TESTING DICT, lags are specified component-wise
         # the extreme view contains the extreme across the components
         values = {"comp0": [-4, -2], "comp1": [-5, -3]}
         model_instance = model(lags=values, multi_models=mode)
-        assert model_instance._config.extreme_lags("target") == (-5, -2)
-        assert model_instance._config.lags_for("target").component_lags == {
+        assert model_instance.config.extreme_lags("target") == (-5, -2)
+        assert model_instance.config.lags_for("target").component_lags == {
             "comp0": (-4, -2),
             "comp1": (-5, -3),
         }
         # testing lags_past_covariates
         model_instance = model(lags_past_covariates=values, multi_models=mode)
-        assert model_instance._config.extreme_lags("past") == (-5, -2)
-        assert model_instance._config.lags_for("past").component_lags == {
+        assert model_instance.config.extreme_lags("past") == (-5, -2)
+        assert model_instance.config.lags_for("past").component_lags == {
             "comp0": (-4, -2),
             "comp1": (-5, -3),
         }
         # testing lags_future_covariates
         values = {"comp0": [-4, 2], "comp1": [-5, 3]}
         model_instance = model(lags_future_covariates=values, multi_models=mode)
-        assert model_instance._config.extreme_lags("future") == (-5, 3)
-        assert model_instance._config.lags_for("future").component_lags == {
+        assert model_instance.config.extreme_lags("future") == (-5, 3)
+        assert model_instance.config.lags_for("future").component_lags == {
             "comp0": (-4, 2),
             "comp1": (-5, 3),
         }
@@ -662,7 +662,7 @@ class TestSKLearnModels:
             multi_models=mode,
         )
         # `fit()` resolves the component-specific lags before calling `_create_lagged_data`
-        model_instance._config.resolve(
+        model_instance.config.resolve(
             target_components=self.target_series[0].components,
             past_components=self.past_covariates[0].components,
             future_components=self.future_covariates[0].components,
@@ -1190,23 +1190,23 @@ class TestSKLearnModels:
 
         model_instance = model(lags=12, multi_models=mode)
         model_instance.fit(series=series)
-        assert model_instance._config.extreme_lags("past") is None
+        assert model_instance.config.extreme_lags("past") is None
 
         model_instance = model(lags=12, lags_past_covariates=12, multi_models=mode)
         model_instance.fit(series=series, past_covariates=sine_multivariate1)
-        assert len(model_instance._config.lags_for("past").shared) == 12
+        assert len(model_instance.config.lags_for("past").shared) == 12
 
         model_instance = model(
             lags=12, lags_future_covariates=(0, 1), multi_models=mode
         )
         model_instance.fit(series=series, future_covariates=sine_multivariate1)
-        assert len(model_instance._config.lags_for("future").shared) == 1
+        assert len(model_instance.config.lags_for("future").shared) == 1
 
         model_instance = model(
             lags=12, lags_past_covariates=[-1, -4, -6], multi_models=mode
         )
         model_instance.fit(series=series, past_covariates=sine_multivariate1)
-        assert len(model_instance._config.lags_for("past").shared) == 3
+        assert len(model_instance.config.lags_for("past").shared) == 3
 
         model_instance = model(
             lags=12,
@@ -1219,7 +1219,7 @@ class TestSKLearnModels:
             past_covariates=sine_multivariate1,
             future_covariates=sine_multivariate1,
         )
-        assert len(model_instance._config.lags_for("past").shared) == 3
+        assert len(model_instance.config.lags_for("past").shared) == 3
 
     def test_fit_rejects_cancelling_component_mismatches(self):
         series = [self.sine_univariate1[:30], self.sine_univariate1[:30]]
@@ -1648,7 +1648,7 @@ class TestSKLearnModels:
         n_components = model.input_dim["target"]
         for horizon in range(model.output_chunk_length):
             for component in range(n_components):
-                index = model._config.strategy.estimator_index(
+                index = model.config.strategy.estimator_index(
                     horizon, component, n_components
                 )
                 assert (
@@ -1667,7 +1667,7 @@ class TestSKLearnModels:
         )
 
         *_, past_lags, future_lags = model._model_encoder_settings
-        offset = model._config.strategy.feature_lag_offset
+        offset = model.config.strategy.feature_lag_offset
         assert past_lags == [-12 - offset, -1]
         assert future_lags == [-6 - offset, 3]
 
@@ -2143,7 +2143,7 @@ class TestSKLearnModels:
 
         for model in models:
             model.fit(series=self.sine_univariate1)
-            assert len(model._config.lags_for("target").shared) == lags
+            assert len(model.config.lags_for("target").shared) == lags
             model.predict(n=10)
 
     @pytest.mark.parametrize("mode", [True, False])
@@ -2874,12 +2874,12 @@ class TestSKLearnModels:
         )
 
         if "lags_future_covariates" in list_lags:
-            assert model._config.lags_for("future").shared == tuple(
+            assert model.config.lags_for("future").shared == tuple(
                 lag_ + output_chunk_shift
                 for lag_ in list_lags["lags_future_covariates"]
             )
 
-            future_lags = model2._config.resolved_per_component("future")
+            future_lags = model2.config.resolved_per_component("future")
             if "default_lags" in dict_lags["lags_future_covariates"]:
                 # check that default lags
                 default_components = (
@@ -4272,7 +4272,7 @@ class TestSKLearnModels:
         lags = {
             kind: list(legacy_lags(model, kind))
             for kind in ("target", "past", "future")
-            if model._config.has_lags(kind)
+            if model.config.has_lags(kind)
         }
         if model.supports_future_covariates:
             future_lags = lags["future"]

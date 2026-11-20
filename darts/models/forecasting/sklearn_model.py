@@ -265,7 +265,7 @@ class SKLearnModel(GlobalForecastingModel):
         if not callable(getattr(self.model, "predict", None)):
             raise_log(ValueError("Provided model object must have a predict() method"))
 
-        self._config = ForecastConfig(
+        self.config = ForecastConfig(
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
@@ -274,8 +274,8 @@ class SKLearnModel(GlobalForecastingModel):
             multi_models=multi_models,
         )
         self._warn_on_unsupported_lags(lags)
-        self.multi_models = self._config.multi_models
-        self.pred_dim = self._config.strategy.pred_dim
+        self.multi_models = self.config.multi_models
+        self.pred_dim = self.config.strategy.pred_dim
 
     def _warn_on_unsupported_lags(self, lags: LAGS_TYPE | None) -> None:
         """Hook for subclasses whose target lags cannot preserve categorical values."""
@@ -298,7 +298,7 @@ class SKLearnModel(GlobalForecastingModel):
             ["series", "past_covariates", "future_covariates"],
         ):
             series_ = get_single_series(series_)
-            lags_obj = self._config.lags_for(lags_name)
+            lags_obj = self.config.lags_for(lags_name)
             if lags_obj is None:
                 feature_list.append([])
                 continue
@@ -340,15 +340,15 @@ class SKLearnModel(GlobalForecastingModel):
     def _model_encoder_settings(
         self,
     ) -> tuple[int, int, bool, bool, list[int] | None, list[int] | None]:
-        strategy = self._config.strategy
-        target_lags = self._config.extreme_lags("target") or [0]
-        lags_past_covariates = self._config.extreme_lags("past")
+        strategy = self.config.strategy
+        target_lags = self.config.extreme_lags("target") or [0]
+        lags_past_covariates = self.config.extreme_lags("past")
         if lags_past_covariates is not None:
             lags_past_covariates = [
                 min(lags_past_covariates) - strategy.feature_lag_offset,
                 max(lags_past_covariates),
             ]
-        lags_future_covariates = self._config.extreme_lags("future")
+        lags_future_covariates = self.config.extreme_lags("future")
         if lags_future_covariates is not None:
             lags_future_covariates = [
                 min(lags_future_covariates) - strategy.feature_lag_offset,
@@ -375,10 +375,10 @@ class SKLearnModel(GlobalForecastingModel):
         int | None,
         int,
     ]:
-        strategy = self._config.strategy
-        target_lags = self._config.extreme_lags("target")
-        past_cov_lags = self._config.extreme_lags("past")
-        future_cov_lags = self._config.extreme_lags("future")
+        strategy = self.config.strategy
+        target_lags = self.config.extreme_lags("target")
+        past_cov_lags = self.config.extreme_lags("past")
+        future_cov_lags = self.config.extreme_lags("future")
         min_target_lag = target_lags[0] if target_lags is not None else None
         max_target_lag = strategy.output_chunk_length - 1 + self.output_chunk_shift
         min_past_cov_lag = past_cov_lags[0] if past_cov_lags is not None else None
@@ -407,8 +407,8 @@ class SKLearnModel(GlobalForecastingModel):
 
     @property
     def _target_window_lengths(self) -> tuple[int, int]:
-        strategy = self._config.strategy
-        target_lags = self._config.extreme_lags("target")
+        strategy = self.config.strategy
+        target_lags = self.config.extreme_lags("target")
         input_chunk_length = -target_lags[0] if target_lags is not None else 0
         return (
             input_chunk_length,
@@ -422,11 +422,11 @@ class SKLearnModel(GlobalForecastingModel):
 
     @property
     def output_chunk_length(self) -> int:
-        return self._config.output_chunk_length
+        return self.config.output_chunk_length
 
     @property
     def output_chunk_shift(self) -> int:
-        return self._config.output_chunk_shift
+        return self.config.output_chunk_shift
 
     def get_estimator(
         self, horizon: int, target_dim: int, quantile: float | None = None
@@ -491,7 +491,7 @@ class SKLearnModel(GlobalForecastingModel):
                 )
             q_idx = likelihood.quantiles.index(quantile)
 
-        strategy = self._config.strategy
+        strategy = self.config.strategy
         if not 0 <= horizon < strategy.output_chunk_length:
             raise_log(
                 ValueError(
@@ -582,7 +582,7 @@ class SKLearnModel(GlobalForecastingModel):
     ):
         # the config was resolved once in `fit()`; tabularize with it as is
         data = _create_lagged_data_from_config(
-            self._config,
+            self.config,
             target_series=series,
             past_covariates=past_covariates,
             future_covariates=future_covariates,
@@ -711,7 +711,7 @@ class SKLearnModel(GlobalForecastingModel):
         # generate and store the lagged components names (for feature importance analysis)
         self._lagged_feature_names, self._lagged_label_names = (
             _create_lagged_component_names(
-                self._config,
+                self.config,
                 target_series=series,
                 past_covariates=past_covariates,
                 future_covariates=future_covariates,
@@ -807,7 +807,7 @@ class SKLearnModel(GlobalForecastingModel):
             self._uses_static_covariates = True
 
         for covs, name in zip([past_covariates, future_covariates], ["past", "future"]):
-            has_lags = self._config.has_lags(name)
+            has_lags = self.config.has_lags(name)
             if covs is not None and not has_lags:
                 raise_log(
                     ValueError(
@@ -890,7 +890,7 @@ class SKLearnModel(GlobalForecastingModel):
             future_covariates=seq2series(future_covariates),
             verbose=verbose,
         )
-        self._config.resolve(
+        self.config.resolve(
             target_components=series[0].components,
             past_components=(
                 past_covariates[0].components if past_covariates else None
@@ -1036,17 +1036,17 @@ class SKLearnModel(GlobalForecastingModel):
 
         # prediction preprocessing
         covariates = {
-            "past": (past_covariates, self._config.extreme_lags("past")),
-            "future": (future_covariates, self._config.extreme_lags("future")),
+            "past": (past_covariates, self.config.extreme_lags("past")),
+            "future": (future_covariates, self.config.extreme_lags("future")),
         }
 
         # prepare one_shot shift and step from the output-chunk strategy
-        strategy = self._config.strategy
+        strategy = self.config.strategy
         shift = strategy.feature_lag_offset
         step = strategy.pred_dim
 
         # check all target series are long enough
-        target_lags = self._config.extreme_lags("target")
+        target_lags = self.config.extreme_lags("target")
         if target_lags is not None:
             min_target_length = abs(min(target_lags)) + shift
             for idx, series_ in enumerate(series):
@@ -1162,7 +1162,7 @@ class SKLearnModel(GlobalForecastingModel):
                 last_step_shift=last_step_shift,
                 series_matrix=series_matrix,
                 covariate_matrices=covariate_matrices,
-                config=self._config,
+                config=self.config,
                 num_samples=num_samples,
                 uses_static_covariates=self.uses_static_covariates,
                 last_static_covariates_shape=self._static_covariates_shape,
@@ -1273,12 +1273,12 @@ class SKLearnModel(GlobalForecastingModel):
 
     @property
     def supports_past_covariates(self) -> bool:
-        past_lags = self._config.extreme_lags("past")
+        past_lags = self.config.extreme_lags("past")
         return past_lags is not None and len(past_lags) > 0
 
     @property
     def supports_future_covariates(self) -> bool:
-        future_lags = self._config.extreme_lags("future")
+        future_lags = self.config.extreme_lags("future")
         return future_lags is not None and len(future_lags) > 0
 
     @property
@@ -1585,7 +1585,7 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
         target_ts = get_single_series(series)
         categorical_covariates = [
             list(target_ts.components)
-            if self._config.has_lags("target")
+            if self.config.has_lags("target")
             and self._model_type == ModelType.FORECASTING_CLASSIFIER
             else [],
             self.categorical_past_covariates

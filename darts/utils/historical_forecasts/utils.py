@@ -3,11 +3,13 @@ Optimized Historical Forecasts Utils
 ------------------------------------
 """
 
+from __future__ import annotations
+
 import inspect
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeGuard, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -28,6 +30,9 @@ from darts.utils.ts_utils import (
     series2seq,
 )
 from darts.utils.utils import n_steps_between
+
+if TYPE_CHECKING:
+    from darts.models import SKLearnModel
 
 logger = get_logger(__name__)
 
@@ -906,10 +911,10 @@ def _get_maximum_historical_forecastable_time_index(
     if min_target_lag is None:
         min_target_lag = 0
 
-    # if SKLearnModel is not multi_models, prediction steps < output_chunk_length must look further into the past
-    is_single_sklearn_model = getattr(model, "multi_models", None) is False
-    if is_single_sklearn_model:
-        extra_lookback = model.output_chunk_length - 1
+    if _is_sklearn_like(model):
+        # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
+        # might look further into the past
+        extra_lookback = model.config.strategy.feature_lag_offset
     else:
         extra_lookback = 0
 
@@ -1252,9 +1257,10 @@ def _get_historical_forecast_boundaries(
         output_chunk_shift,
     ) = model.extreme_lags
 
-    # SKLearn models with `multi_models=False` require additional lookback
-    if not getattr(model, "multi_models", True) and model.output_chunk_length > 1:
-        shift_start = model.output_chunk_length - 1
+    if _is_sklearn_like(model):
+        # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
+        # might look further into the past
+        shift_start = model.config.strategy.feature_lag_offset
     else:
         shift_start = 0
 
@@ -1276,9 +1282,12 @@ def _get_historical_forecast_boundaries(
         hist_fct_tgt_start += (min_target_lag - shift_start) * freq
 
     # target lag has a gap between the max lag and the present;
-    config = getattr(model, "_config", None)
-    target_lags = config.extreme_lags("target") if config is not None else None
-    if target_lags:
+    if _is_sklearn_like(model):
+        target_lags = model.config.extreme_lags("target")
+    else:
+        target_lags = None
+
+    if target_lags is not None:
         # for SKLearnModel we use the extreme lags and ignore component lags since
         # we are only interested in the maximum lags
         hist_fct_tgt_end += 1 * freq * target_lags[1]
@@ -1667,3 +1676,9 @@ def _extend_series_for_overlap_end(
             series_.append_values(np.full((missing_steps,) + series_.shape[1:], np.nan))
         )
     return series if series_extended is None else series_extended
+
+
+def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
+    from darts.models.forecasting.sklearn_model import SKLearnModel
+
+    return isinstance(model, SKLearnModel)
