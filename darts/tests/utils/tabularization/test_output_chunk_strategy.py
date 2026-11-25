@@ -31,6 +31,10 @@ class TestDirectOutputStrategy:
         with pytest.raises(ValueError):
             DirectOutputStrategy(output_chunk_length)
 
+    def test_estimator_index_with_likelihood_params(self):
+        strategy = DirectOutputStrategy(output_chunk_length=2)
+        assert strategy.estimator_index(0, 1, 2, param_index=1, n_params=3) == 4
+
     def test_invalid_indices(self):
         strategy = DirectOutputStrategy(output_chunk_length=4)
 

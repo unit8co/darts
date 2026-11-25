@@ -1,68 +1,63 @@
 """
-Lag configuration for tabularization
-------------------------------------
+Lags for tabularization
+-----------------------
 
-Internal semantic layer for the lags of a tabularized model: parsing and validating user-provided
+Semantic layer for the lags of a tabularized model: parsing and validating user-provided
 lags, handling ``output_chunk_shift`` and resolving component-specific lags against the components
 of the actual series.
 """
 
-from __future__ import annotations
-
-from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import Literal, NoReturn, TypeVar
+from typing import NoReturn, Self, TypeVar
 
 from darts.logging import raise_log
-
-LagsKind = Literal["target", "past", "future"]
-
-LAGS_TYPE = int | list[int] | dict[str, int | list[int]]
-FUTURE_LAGS_TYPE = tuple[int, int] | list[int] | dict[str, tuple[int, int] | list[int]]
-
-_LAGS_ARG_NAMES: dict[str, str] = {
-    "target": "lags",
-    "past": "lags_past_covariates",
-    "future": "lags_future_covariates",
-}
-_DEFAULT_LAGS_KEY = "default_lags"
-
+from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.utils import (
+    _DEFAULT_LAGS_KEY,
+    FUTURE_LAGS_TYPE,
+    LAGS_KIND_KEYS,
+    LAGS_TYPE,
+    LagsKind,
+)
+from darts.utils.ts_utils import get_single_series
 
 T = TypeVar("T")
 
 
-# TODO: maybe this should rather be a regular mutable class (with `resolve()` mutating the object)?
-# TODO: maybe rename `resolve()` to `fit()` to conform with other Darts classes?
-# TODO: should shift be an input parameter and the lags are shifted at creation instead of having a `shift()` method?
-
-
-@dataclass
 class Lags:
-    """Semantic representation of the lags of one variate.
+    def __init__(
+        self,
+        kind: LagsKind,
+        shared: tuple[int, ...] | None = None,
+        component_lags: dict[str, tuple[int, ...]] | None = None,
+        default: tuple[int, ...] | None = None,
+    ):
+        """Semantic representation of the lags of one variate.
 
-    A ``Lags`` instance is either shared by every component of the series (``shared``) or
-    component-specific (``component_lags``, with an optional ``default``). It is parsed with
-    :meth:`parse`, resolved in place against the actual components with :meth:`resolve`, and can be
-    shifted with :meth:`shifted`.
-    """
+        A ``Lags`` instance is either shared by every component of the series (``shared``) or
+        component-specific (``component_lags``, with an optional ``default``). It is parsed with
+        :meth:`parse`, resolved in place against the actual components with :meth:`resolve`, and can be
+        shifted with :meth:`shifted`.
 
-    kind: LagsKind
-    shared: tuple[int, ...] | None = None
-    component_lags: dict[str, tuple[int, ...]] = field(default_factory=dict)
-    default: tuple[int, ...] | None = None
-    _resolved: dict[str, tuple[int, ...]] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
-
-    def __post_init__(self):
-        self.kind = _validate_kind(self.kind)
-        if self.shared is not None:
-            self.shared = tuple(self.shared)
+        Parameters
+        ----------
+        kind
+            The series type that the lags apply. One of ("target", "past", "future").
+        shared
+            Optionally, a set of lags is shared across all components. Mutually exclusive with `component_lags`.
+        component_lags
+            Optionally, a set of lags per component. Mutually exclusive with `shared`.
+        default
+            Optionally, a set of default lags that is applied to all series components that are not referenced in
+            `component_lags`. Only effective when `component_lags` are provided.
+        """
+        self.kind = _validate_kind(kind)
+        self.shared = tuple(shared) if shared is not None else None
+        self.default = tuple(default) if default is not None else None
+        component_lags = component_lags or {}
         self.component_lags = {
-            comp: tuple(lags) for comp, lags in self.component_lags.items()
+            comp: tuple(lags) for comp, lags in component_lags.items()
         }
-        if self.default is not None:
-            self.default = tuple(self.default)
+
         if self.shared is not None and self.component_lags:
             raise_log(
                 ValueError(
@@ -73,42 +68,45 @@ class Lags:
             raise_log(
                 ValueError("`Lags` must define shared or component-specific lags.")
             )
-        self._resolved = None
+        self._resolved: dict[str, tuple[int, ...]] | None = None
 
     @classmethod
-    def parse(cls, value: object, *, kind: LagsKind) -> Lags:
+    def parse(cls, lags: LAGS_TYPE | FUTURE_LAGS_TYPE, kind: LagsKind) -> Self:
         """Parse the user representation of the lags of one variate.
 
-        Accepted values are ``int``, ``list[int]``, and ``dict[str, int | list[int]]``
-        for target and past covariates. Future covariates additionally accept
-        ``tuple[int, int]`` for both shared and component-specific lags.
+        Parameters
+        ----------
+        kind
+            The series type that the lags apply to. One of ("target", "past", "future").
+        lags
+            The lags to apply.
         """
         kind = _validate_kind(kind)
 
-        if not isinstance(value, dict):
+        if not isinstance(lags, dict):
             return cls(
                 kind=kind,
-                shared=_normalize_component_lags(value, _DEFAULT_LAGS_KEY, kind),
+                shared=_normalize_component_lags(lags, _DEFAULT_LAGS_KEY, kind),
             )
 
-        if len(value) == 0:
+        if len(lags) == 0:
             raise_log(
                 ValueError(
-                    f"When passed as a dictionary, `{_LAGS_ARG_NAMES[kind]}` must contain "
+                    f"When passed as a dictionary, `{LAGS_KIND_KEYS[kind]}` must contain "
                     "at least one key."
                 )
             )
-        if list(value.keys()) == [_DEFAULT_LAGS_KEY]:
+        if list(lags.keys()) == [_DEFAULT_LAGS_KEY]:
             return cls(
                 kind=kind,
                 shared=_normalize_component_lags(
-                    value[_DEFAULT_LAGS_KEY], _DEFAULT_LAGS_KEY, kind
+                    lags[_DEFAULT_LAGS_KEY], _DEFAULT_LAGS_KEY, kind
                 ),
             )
 
         component_lags: dict[str, tuple[int, ...]] = {}
         default: tuple[int, ...] | None = None
-        for comp_name, comp_lags in value.items():
+        for comp_name, comp_lags in lags.items():
             normalized = _normalize_component_lags(comp_lags, comp_name, kind)
             if comp_name == _DEFAULT_LAGS_KEY:
                 default = normalized
@@ -116,20 +114,18 @@ class Lags:
                 component_lags[comp_name] = normalized
         return cls(kind=kind, component_lags=component_lags, default=default)
 
-    def resolve(self, components: Sequence[str]) -> None:
+    def resolve(self, series: TimeSeriesLike) -> None:
         """Resolve the lags in place against the components of the series.
 
-        The lags are validated before anything is assigned: a failed resolution keeps the previous
-        resolution.
+        Parameters
+        ----------
+        series
+            The series to resolve the lags against.
         """
-        self._resolved = self._resolve_mapping(components)
-
-    def _resolve_mapping(self, components: Sequence[str]) -> dict[str, tuple[int, ...]]:
-        """Validate the lags against ``components`` and return the per-component mapping."""
-        components = tuple(components)
-
+        components = tuple(get_single_series(series).components)
         if self.shared is not None:
-            return {comp: self.shared for comp in components}
+            self._resolved = {comp: self.shared for comp in components}
+            return
 
         required = set(components)
         provided = set(self.component_lags)
@@ -137,7 +133,7 @@ class Lags:
             comp for comp in self.component_lags if comp not in required
         ]
         missing_components = [comp for comp in components if comp not in provided]
-        lags_name = _LAGS_ARG_NAMES[self.kind]
+        lags_name = LAGS_KIND_KEYS[self.kind]
 
         if len(wrong_components) > 0:
             raise_log(
@@ -149,20 +145,26 @@ class Lags:
         if len(missing_components) > 0 and self.default is None:
             raise_log(
                 ValueError(
-                    f"The {lags_name} dictionary is missing the lags for the following components "
+                    f"The `{lags_name}` dictionary is missing the lags for the following components "
                     f"present in the series: {missing_components}. The key 'default_lags' can "
                     "be used to provide lags for all the non-explicitly defined components."
                 )
             )
-
-        return {
+        self._resolved = {
             comp: self.component_lags.get(comp, self.default) for comp in components
         }
 
-    # TODO: seems weird to get an unresolved shifted object back
-    def shifted(self, n: int) -> Lags:
-        """Return an unresolved copy with every lag shifted by ``n`` steps."""
-        return Lags(
+    def shifted(self, n: int) -> Self:
+        """Return a copy with every lag shifted by ``n`` steps.
+
+        Used when applying ``output_chunk_shift`` to future lags at config construction.
+
+        Parameters
+        ----------
+        n
+            The number of steps to shift the lags by.
+        """
+        lags_shifted = self.__class__(
             kind=self.kind,
             shared=(
                 None if self.shared is None else tuple(lag + n for lag in self.shared)
@@ -175,6 +177,12 @@ class Lags:
                 None if self.default is None else tuple(lag + n for lag in self.default)
             ),
         )
+        if self._resolved is not None:
+            lags_shifted._resolved = {
+                comp: tuple(lag + n for lag in lags)
+                for comp, lags in self._resolved.items()
+            }
+        return lags_shifted
 
     @property
     def is_component_specific(self) -> bool:
@@ -203,12 +211,12 @@ class Lags:
                 values.extend(self.default)
         return _min_max(values)
 
-    # TODO: isn't this identical to the `extreme_lags` regardless of whether resolved or not?
     @property
     def resolved_extreme_lags(self) -> tuple[int, int]:
         """The minimum and maximum of the lags used by the resolved components.
 
-        The tabularization uses them to compute the feature times. Shared lags do not need a resolution.
+        Differs from :meth:`extreme_lags` when ``default_lags`` is declared but unused by any
+        resolved component. Tabularization uses this property for feature times and length checks.
         """
         if self.shared is not None:
             values = list(self.shared)
@@ -226,7 +234,7 @@ def _min_max(values: list[int]) -> tuple[int, int]:
 
 
 def _validate_kind(kind: T) -> T:
-    if kind not in _LAGS_ARG_NAMES:
+    if kind not in LAGS_KIND_KEYS:
         raise_log(ValueError(f"Unknown lags kind: {kind!r}."))
     return kind
 
@@ -250,7 +258,7 @@ def _normalize_component_lags(
     comp_lags: object, comp_name: str, kind: LagsKind
 ) -> tuple[int, ...]:
     """Validate the lags of one component and convert them to a sorted tuple."""
-    lags_name = _LAGS_ARG_NAMES[kind]
+    lags_name = LAGS_KIND_KEYS[kind]
 
     if kind == "future":
         if isinstance(comp_lags, tuple):
@@ -338,9 +346,3 @@ def _normalize_component_lags(
     _raise_invalid_component_lags(
         lags_name, comp_name, "strictly positive integer or a list", comp_lags
     )
-
-
-__all__ = [
-    "Lags",
-    "LagsKind",
-]

@@ -15,6 +15,12 @@ from darts.models.forecasting.linear_regression_model import LinearRegressionMod
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
 from darts.utils import n_steps_between
+from darts.utils.data.tabularization.utils import (
+    FUTURE_COV,
+    LAGS_KIND_KEYS,
+    PAST_COV,
+    TARGET,
+)
 from darts.utils.ts_utils import (
     get_series_seq_type,
     get_single_series,
@@ -214,11 +220,12 @@ class RegressionEnsembleModel(EnsembleModel):
 
         # check lags of the regression model
         config = regression_model.config
-        future_lags = config.lags_for("future")
-        if future_lags is None or config.has_lags("target") or config.has_lags("past"):
+        future_lags = config.lags_for(FUTURE_COV)
+        if future_lags is None or config.has_lags(TARGET) or config.has_lags(PAST_COV):
             raise_log(
                 ValueError(
-                    "`lags` and `lags_past_covariates` of `regression_model` must be `None`."
+                    f"`{LAGS_KIND_KEYS[TARGET]}` and `{LAGS_KIND_KEYS[PAST_COV]}` "
+                    f"of `regression_model` must be `None`."
                 ),
             )
         min_lag, max_lag = 0, regression_model.output_chunk_length - 1
@@ -227,7 +234,7 @@ class RegressionEnsembleModel(EnsembleModel):
         if any([not (min_lag <= lag <= max_lag) for lag in lags_observed]):
             raise_log(
                 ValueError(
-                    f"All lags in `lags_future_covariates` must be `0<=lag<={max_lag}`, "
+                    f"All lags in `{LAGS_KIND_KEYS[FUTURE_COV]}` must be `0<=lag<={max_lag}`, "
                     f"where the upper bound is given by `(regression_model.output_chunk_length-1)`. "
                     f"Received lags in range: {lags_observed}."
                 ),

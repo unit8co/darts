@@ -15,9 +15,8 @@ from darts.explainability.shap_adapters.shap_adapter import (
 from darts.logging import get_logger, raise_log
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.tabularization import (
-    _create_lagged_data_from_config,
-)
+from darts.utils.data.tabularization.tabularization import create_lagged_data
+from darts.utils.data.tabularization.utils import FUTURE_COV, PAST_COV
 from darts.utils.likelihood_models.sklearn import QuantileRegression
 from darts.utils.multioutput import MultiOutputMixin
 
@@ -160,17 +159,16 @@ class SKLearnShapAdapter(ShapAdapter):
         # use the fitted model's config as is: re-resolving it against the input series
         # would change the model's state
         config = self.model.config
-        data = _create_lagged_data_from_config(
+        data = create_lagged_data(
             config,
-            target_series=series if config.has_lags("target") else None,
-            past_covariates=(past_covariates if config.has_lags("past") else None),
+            series=series,
+            past_covariates=(past_covariates if config.has_lags(PAST_COV) else None),
             future_covariates=(
-                future_covariates if config.has_lags("future") else None
+                future_covariates if config.has_lags(FUTURE_COV) else None
             ),
-            uses_static_covariates=self.model.uses_static_covariates,
-            last_static_covariates_shape=self.model._static_covariates_shape,
             check_inputs=True,
             is_training=False,
+            copy_config=False,
         )
         indexes = data.times
         # Remove sample axis:

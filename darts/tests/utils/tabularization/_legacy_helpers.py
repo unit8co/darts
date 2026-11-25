@@ -1,20 +1,9 @@
-"""Test-only wrappers for the pre-config tabularization signatures.
-
-The public API takes a `ForecastConfig`. These helpers let the existing generated test suites keep passing
-the lags and output chunk arguments directly: they build the `ForecastConfig` (which validates them) and call
-the public functions.
-
-The legacy helpers did not apply `output_chunk_shift` to the future lags (the model shifted them before calling
-the helpers), while `ForecastConfig` applies it, like the model. The wrappers subtract the shift from the future
-lags, so that the suites keep their expectations. `test_public_api.py` covers the shifted future lags of the
-public helpers.
-"""
+"""Test-only wrappers for the pre-config tabularization signatures."""
 
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike
 from darts.utils.data.tabularization import (
     ForecastConfig,
-    create_lagged_component_names,
     create_lagged_prediction_data,
     create_lagged_training_data,
 )
@@ -50,6 +39,7 @@ def _config(
     output_chunk_length=1,
     output_chunk_shift=0,
     multi_models=True,
+    uses_static_covariates: bool = False,
 ):
     return ForecastConfig(
         lags=lags,
@@ -60,6 +50,7 @@ def _config(
         output_chunk_length=output_chunk_length,
         output_chunk_shift=output_chunk_shift,
         multi_models=multi_models,
+        use_static_covariates=uses_static_covariates,
     )
 
 
@@ -89,14 +80,13 @@ def _create_lagged_training_data(
         output_chunk_length=output_chunk_length,
         output_chunk_shift=output_chunk_shift,
         multi_models=multi_models,
+        uses_static_covariates=uses_static_covariates,
     )
-    return create_lagged_training_data(
+    data = create_lagged_training_data(
         config,
-        target_series=target_series,
+        series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
-        uses_static_covariates=uses_static_covariates,
-        last_static_covariates_shape=last_static_covariates_shape,
         max_samples_per_ts=max_samples_per_ts,
         check_inputs=check_inputs,
         use_moving_windows=use_moving_windows,
@@ -104,6 +94,7 @@ def _create_lagged_training_data(
         sample_weight=sample_weight,
         stride=stride,
     )
+    return data.X, data.y, data.times, last_static_covariates_shape, data.sample_weights
 
 
 def _create_lagged_prediction_data(
@@ -126,14 +117,13 @@ def _create_lagged_prediction_data(
         lags=lags,
         lags_past_covariates=lags_past_covariates,
         lags_future_covariates=lags_future_covariates,
+        uses_static_covariates=uses_static_covariates,
     )
-    return create_lagged_prediction_data(
+    data = create_lagged_prediction_data(
         config,
-        target_series=target_series,
+        series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
-        uses_static_covariates=uses_static_covariates,
-        last_static_covariates_shape=last_static_covariates_shape,
         max_samples_per_ts=max_samples_per_ts,
         check_inputs=check_inputs,
         use_moving_windows=use_moving_windows,
@@ -141,6 +131,7 @@ def _create_lagged_prediction_data(
         stride=stride,
         show_warnings=show_warnings,
     )
+    return data.X, data.times
 
 
 def _create_lagged_component_names(
@@ -159,15 +150,16 @@ def _create_lagged_component_names(
         lags_past_covariates=lags_past_covariates,
         lags_future_covariates=lags_future_covariates,
         output_chunk_length=output_chunk_length,
+        uses_static_covariates=use_static_covariates,
     )
-    return create_lagged_component_names(
-        config,
-        target_series=target_series,
+    config.fit(
+        series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
-        concatenate=concatenate,
-        use_static_covariates=use_static_covariates,
     )
+    if concatenate:
+        return config.feature_names + config.label_names, config.label_names
+    return config.feature_names, config.label_names
 
 
 def _get_feature_times_legacy(
@@ -194,7 +186,7 @@ def _get_feature_times_legacy(
     )
     return _get_feature_times(
         config,
-        target_series=target_series,
+        series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
         is_training=is_training,

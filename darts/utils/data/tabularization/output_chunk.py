@@ -2,32 +2,44 @@
 Output-chunk strategies
 -----------------------
 
-Internal strategies that define how a forecast horizon and target components map to the estimators
-of a multi-output model. They are independent from the model so they can be reused by
-``get_estimator()`` and the optimized historical forecasts.
+Strategies that define how a forecast horizon and target components map to the estimators
+of a multi-output model. They are model independent so they can be reused by ``get_estimator()`` and the optimized
+historical forecasts.
 """
-
-from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
 from darts.logging import raise_log
 
 
-# TODO: should likelihood also be handled in here so we know about the estimator index for the likelihood parameters?
-#  (e.g. for now only likelihood="quantile" affects the estimator indices
 class OutputChunkStrategy(ABC):
-    """How output positions are assigned to estimators.
+    def __init__(
+        self,
+        output_chunk_length: int,
+        pred_dim: int,
+        feature_lag_offset: int,
+        name: str,
+    ):
+        """Output Chunk Strategy.
 
-    Internal API shared by ``SKLearnModel`` and the optimized historical forecasts. It is
-    not part of the public Darts API.
-    """
+        Defines how ``SKLearnModel`` output positions are assigned to estimators.
 
-    name: str
-    pred_dim: int
-    feature_lag_offset: int
-
-    def __init__(self, output_chunk_length: int):
+        Parameters
+        ----------
+        output_chunk_length
+            Number of time steps in the output chunk. Valid ``horizon`` arguments to
+            :meth:`estimator_index` lie in ``[0, output_chunk_length - 1]``.
+        pred_dim
+            Number of target time steps predicted at once by each underlying estimator (equals
+            ``output_chunk_length`` for direct strategies, ``1`` for recursive ones).
+        feature_lag_offset
+            Offset subtracted from covariate lags and added to lookback when aligning lagged
+            features with training labels and during autoregressive prediction (``0`` for direct
+            strategies, ``output_chunk_length - 1`` for recursive ones).
+        name
+            Short strategy identifier (e.g. ``"direct"`` or ``"recursive"``), used to derive
+            settings such as ``multi_models``.
+        """
         if not isinstance(output_chunk_length, int) or isinstance(
             output_chunk_length, bool
         ):
@@ -45,10 +57,54 @@ class OutputChunkStrategy(ABC):
                 ),
             )
         self.output_chunk_length = output_chunk_length
+        self.pred_dim = pred_dim
+        self.feature_lag_offset = feature_lag_offset
+        self.name = name
+
+    def estimator_index(
+        self,
+        horizon: int,
+        component: int,
+        n_components: int,
+        param_index: int = 0,
+        n_params: int = 1,
+    ) -> int:
+        """Index of the estimator for ``horizon`` and ``component``.
+
+        Parameters
+        ----------
+        horizon
+            The index of the forecasting point within ``output_chunk_length``.
+        component
+            The index of the target component.
+        n_components
+            The number of target components fit by the model.
+        param_index
+            Index of the distributional parameter.
+        n_params
+            Number of distributional parameters fitted per target component and output horizon
+            (for example, one per quantile when using quantile regression).
+        """
+        self._validate_horizon(horizon)
+        self._validate_component(component, n_components)
+        return self._estimator_index(
+            horizon=horizon,
+            component=component,
+            n_components=n_components,
+            param_index=param_index,
+            n_params=n_params,
+        )
 
     @abstractmethod
-    def estimator_index(self, horizon: int, component: int, n_components: int) -> int:
-        """Index of the estimator for ``horizon`` and ``component``."""
+    def _estimator_index(
+        self,
+        horizon: int,
+        component: int,
+        n_components: int,
+        param_index: int = 0,
+        n_params: int = 1,
+    ) -> int:
+        pass
 
     def _validate_n_components(self, n_components: int) -> None:
         if not isinstance(n_components, int) or isinstance(n_components, bool):
@@ -101,37 +157,43 @@ class OutputChunkStrategy(ABC):
 class DirectOutputStrategy(OutputChunkStrategy):
     """One estimator per horizon and target component (``multi_models=True``)."""
 
-    name = "direct"
-
     def __init__(self, output_chunk_length: int):
-        super().__init__(output_chunk_length)
-        self.pred_dim = output_chunk_length
-        self.feature_lag_offset = 0
+        super().__init__(
+            output_chunk_length=output_chunk_length,
+            pred_dim=output_chunk_length,
+            feature_lag_offset=0,
+            name="direct",
+        )
 
-    def estimator_index(self, horizon: int, component: int, n_components: int) -> int:
-        self._validate_horizon(horizon)
-        self._validate_component(component, n_components)
-        return horizon * n_components + component
+    def _estimator_index(
+        self,
+        horizon: int,
+        component: int,
+        n_components: int,
+        param_index: int = 0,
+        n_params: int = 1,
+    ) -> int:
+        base = horizon * n_components + component
+        return base * n_params + param_index
 
 
 class RecursiveOutputStrategy(OutputChunkStrategy):
     """One estimator per target component predicting the last chunk step (``multi_models=False``)."""
 
-    name = "recursive"
-
     def __init__(self, output_chunk_length: int):
-        super().__init__(output_chunk_length)
-        self.pred_dim = 1
-        self.feature_lag_offset = output_chunk_length - 1
+        super().__init__(
+            output_chunk_length=output_chunk_length,
+            pred_dim=1,
+            feature_lag_offset=output_chunk_length - 1,
+            name="recursive",
+        )
 
-    def estimator_index(self, horizon: int, component: int, n_components: int) -> int:
-        self._validate_horizon(horizon)
-        self._validate_component(component, n_components)
-        return component
-
-
-__all__ = [
-    "DirectOutputStrategy",
-    "OutputChunkStrategy",
-    "RecursiveOutputStrategy",
-]
+    def _estimator_index(
+        self,
+        horizon: int,
+        component: int,
+        n_components: int,
+        param_index: int = 0,
+        n_params: int = 1,
+    ) -> int:
+        return component * n_params + param_index

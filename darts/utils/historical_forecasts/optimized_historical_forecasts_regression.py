@@ -15,9 +15,8 @@ from numpy.lib.stride_tricks import sliding_window_view
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
-from darts.utils.data.tabularization.tabularization import (
-    _create_lagged_data_from_config,
-)
+from darts.utils.data.tabularization.tabularization import create_lagged_data
+from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
 from darts.utils.utils import generate_index
 
@@ -73,7 +72,7 @@ def _optimized_historical_forecasts_regression(
     config = model.config
 
     # get target lags and X positions for auto-regression
-    target_lags_obj = config.lags_for("target")
+    target_lags_obj = config.lags_for(TARGET)
     if target_lags_obj is not None:
         min_lag, max_lag = target_lags_obj.extreme_lags
         target_lags = list(target_lags_obj.resolved_per_component.values())
@@ -163,13 +162,13 @@ def _optimized_historical_forecasts_regression(
                 )
                 series_adjusted = series_adjusted.append_values(nan_values)
         else:
-            series_adjusted = None
+            series_adjusted = series_
 
         # extract lagged features;
         # X shape: (n_forecasts, n_lagged_features, n_samples = 1)
-        data = _create_lagged_data_from_config(
+        data = create_lagged_data(
             config,
-            target_series=series_adjusted,
+            series=series_adjusted,
             past_covariates=(
                 None
                 if past_covariates_ is None
@@ -180,14 +179,13 @@ def _optimized_historical_forecasts_regression(
                 if future_covariates_ is None
                 else future_covariates_[hist_fct_fc_start:hist_fct_fc_end]
             ),
-            uses_static_covariates=model.uses_static_covariates,
-            last_static_covariates_shape=model._static_covariates_shape,
             max_samples_per_ts=None,
             check_inputs=True,
             is_training=False,
             use_moving_windows=True,
             concatenate=False,
             show_warnings=False,
+            copy_config=False,
         )
 
         # -> (n_forecasts, n_lags)

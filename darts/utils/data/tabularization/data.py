@@ -2,12 +2,8 @@
 Lagged data containers
 -----------------------
 
-Internal container returned by the config-driven tabularization core. It keeps the
-feature matrix together with its labels, time index and ancillary data so call
-sites do not have to unpack positional tuples.
+Container returned by the tabularization helpers and the config-driven tabularization core.
 """
-
-from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,20 +11,23 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-__all__ = ["LaggedData"]
-
 
 @dataclass
 class LaggedData:
     """Tabularized features, labels and their metadata.
 
-    ``X`` is the feature matrix (or a sequence of them when ``concatenate=False``).
-    ``y`` is ``None`` for prediction data. The remaining fields mirror the values
-    returned by the historical positional API.
+      ``X`` is the feature matrix (or a sequence of them when ``concatenate=False``), including
+    static covariate columns when the :class:`~darts.utils.data.tabularization.ForecastConfig`
+      has ``use_static_covariates=True``. ``y`` is ``None`` for prediction data.
     """
 
     X: np.ndarray | Sequence[np.ndarray]
     y: np.ndarray | Sequence[np.ndarray] | None
     times: Sequence[pd.Index]
     sample_weights: np.ndarray | Sequence[np.ndarray] | None = None
-    last_static_covariates_shape: tuple[int, int] | None = None
+    feature_names: Sequence[str] | None = None
+    label_names: Sequence[str] | None = None
+
+    def to_numpy_X(self) -> np.ndarray | Sequence[np.ndarray]:
+        """Return the feature matrix ``X``."""
+        return self.X

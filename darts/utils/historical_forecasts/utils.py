@@ -23,6 +23,7 @@ from darts.dataprocessing.transformers import (
 from darts.logging import get_logger, raise_log
 from darts.timeseries import TimeSeries, slice_intersect
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
+from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.ts_utils import (
     SeriesType,
     get_series_seq_type,
@@ -1283,7 +1284,7 @@ def _get_historical_forecast_boundaries(
 
     # target lag has a gap between the max lag and the present;
     if _is_sklearn_like(model):
-        target_lags = model.config.extreme_lags("target")
+        target_lags = model.config.extreme_lags(TARGET)
     else:
         target_lags = None
 

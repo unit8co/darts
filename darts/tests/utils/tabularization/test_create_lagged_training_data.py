@@ -16,13 +16,12 @@ from darts.tests.utils.tabularization._legacy_helpers import (
     _create_lagged_component_names,
     _create_lagged_training_data,
 )
-from darts.utils.data.tabularization.features import LaggedFeatures
 from darts.utils.timeseries_generation import linear_timeseries
 from darts.utils.utils import generate_index, n_steps_between
 
 
 def _to_numpy(features):
-    return features.to_numpy() if isinstance(features, LaggedFeatures) else features
+    return features
 
 
 def helper_create_multivariate_linear_timeseries(
@@ -2038,8 +2037,7 @@ class TestCreateLaggedTrainingData:
                         output_chunk_shift=0,
                     )
             assert str(err.value) == (
-                "`lags_past_covariates` lags are defined, but no past "
-                "components were provided."
+                "`lags_past_covariates` were defined, but no `past_covariates` were provided."
             )
             # Warnings will be thrown indicating that `past_covariates`
             # is specified without `lags_past_covariates`, and that
@@ -2058,8 +2056,7 @@ class TestCreateLaggedTrainingData:
                         output_chunk_shift=0,
                     )
             assert str(err.value) == (
-                "`lags_future_covariates` lags are defined, but no future "
-                "components were provided."
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
             )
 
     def test_lagged_training_data_invalid_output_chunk_length_error(self):
@@ -2182,7 +2179,7 @@ class TestCreateLaggedTrainingData:
                     output_chunk_shift=0,
                 )
             assert (
-                "`target_series` must have at least "
+                "`series` must have at least "
                 "`-min(lags) + output_chunk_shift + output_chunk_length` = 25 "
                 "time steps; instead, it only has 2."
             ) == str(err.value)
@@ -2334,8 +2331,7 @@ class TestCreateLaggedTrainingData:
                     output_chunk_shift=0,
                 )
             assert str(err.value) == (
-                "`lags_future_covariates` lags are defined, but no future "
-                "components were provided."
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
             )
 
             # `target_series` without `lags` is not a warning for training data: the

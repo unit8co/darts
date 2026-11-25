@@ -5,7 +5,6 @@ import pytest
 from darts import TimeSeries
 from darts.utils.data.tabularization import (
     ForecastConfig,
-    create_lagged_component_names,
     create_lagged_training_data,
 )
 from darts.utils.data.tabularization.tabularization import (
@@ -44,17 +43,15 @@ def test_autoregression_returns_the_feature_array(multi_models, shift):
     values = np.arange(n, dtype=float).reshape(n, 1)
     target = TimeSeries.from_values(values)
     config = ForecastConfig(lags=3, output_chunk_length=2, multi_models=multi_models)
-    resolved = config.resolve(target_components=target.components)
+    config.fit(series=target)
 
     actual = _create_lagged_data_autoregression(
-        target_series=[target],
+        series=[target],
         t_pred=0,
         last_step_shift=0,
         series_matrix=values.reshape(1, n, 1),
         covariate_matrices={},
-        config=resolved,
-        uses_static_covariates=False,
-        last_static_covariates_shape=None,
+        config=config,
         num_samples=1,
     )
 
@@ -68,17 +65,15 @@ def test_autoregression_component_specific_lags():
     values = np.stack([np.arange(n), np.arange(n) * 10], axis=1)
     target = TimeSeries.from_values(values, columns=["a", "b"])
     config = ForecastConfig(lags={"a": [-3, -1], "b": [-2]}, output_chunk_length=2)
-    resolved = config.resolve(target_components=target.components)
+    config.fit(series=target)
 
     actual = _create_lagged_data_autoregression(
-        target_series=[target],
+        series=[target],
         t_pred=0,
         last_step_shift=0,
         series_matrix=values.reshape(1, n, 2),
         covariate_matrices={},
-        config=resolved,
-        uses_static_covariates=False,
-        last_static_covariates_shape=None,
+        config=config,
         num_samples=1,
     )
 
@@ -95,18 +90,16 @@ def test_autoregression_component_specific_lags():
 
 def test_autoregression_adds_static_covariates():
     target, _, _ = make_series(static=True)
-    config = ForecastConfig(lags=3, output_chunk_length=2)
-    resolved = config.resolve(target_components=target.components)
+    config = ForecastConfig(lags=3, output_chunk_length=2, use_static_covariates=True)
+    config.fit(series=target)
 
     actual = _create_lagged_data_autoregression(
-        target_series=[target],
+        series=[target],
         t_pred=0,
         last_step_shift=0,
         series_matrix=target.values(copy=False).reshape(1, len(target), -1),
         covariate_matrices={},
-        config=resolved,
-        uses_static_covariates=True,
-        last_static_covariates_shape=None,
+        config=config,
         num_samples=1,
     )
 
@@ -126,25 +119,25 @@ def test_from_config_expands_default_lags():
             "default_lags": [2],
         },
         output_chunk_length=2,
+        use_static_covariates=False,
     )
-
-    X, y, times, _, _ = create_lagged_training_data(
-        config,
-        target_series=target,
+    config.fit(
+        series=target,
         past_covariates=past,
         future_covariates=future,
-        uses_static_covariates=False,
+    )
+
+    data = create_lagged_training_data(
+        config,
+        series=target,
+        past_covariates=past,
+        future_covariates=future,
         concatenate=False,
     )
+    X, y = data.X, data.y
 
     # `default_lags` fill the components without explicit lags (`b`, `p_b` and `f_c`)
-    feature_names, _ = create_lagged_component_names(
-        config,
-        target_series=target,
-        past_covariates=past,
-        future_covariates=future,
-        concatenate=False,
-    )
+    feature_names = config.feature_names
     assert feature_names == [
         "a_target_lag-3",
         "b_target_lag-2",

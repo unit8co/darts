@@ -859,18 +859,16 @@ class WindowedAnomalyScorer(FittableAnomalyScorer):
             For `component_wise=False`, an array of shape (time - (window - 1), window * components).
         """
         # n series * (time, components, sample) -> (time - (window - 1), window * components)
-        config = ForecastConfig(lags=[i for i in range(-self.window, 0)])
-        data = (
-            create_lagged_data(
-                config,
-                target_series=series,
-                uses_static_covariates=False,
-                is_training=False,
-                concatenate=True,
-            )[0]
-            .to_numpy()
-            .squeeze(-1)
+        config = ForecastConfig(
+            lags=[i for i in range(-self.window, 0)],
+            use_static_covariates=False,
         )
+        data = create_lagged_data(
+            config,
+            series=series,
+            is_training=False,
+            concatenate=True,
+        ).X.squeeze(-1)
 
         # bring into required model input shape
         if component_wise:

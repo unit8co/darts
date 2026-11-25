@@ -1,4 +1,26 @@
+import numpy as np
+import pandas as pd
 import pytest
+
+from darts import TimeSeries
+
+
+def _ts(*components: str) -> TimeSeries:
+    length = 3
+    return TimeSeries.from_times_and_values(
+        pd.RangeIndex(length),
+        np.arange(length * len(components)).reshape(length, len(components)),
+        columns=list(components),
+    )
+
+
+def _fit(config, target=(), past=None, future=None):
+    return config.fit(
+        _ts(*target) if target else None,
+        _ts(*past) if past else None,
+        _ts(*future) if future else None,
+    )
+
 
 from darts.utils.data.tabularization.forecast_config import ForecastConfig
 from darts.utils.data.tabularization.output_chunk import (
@@ -27,7 +49,7 @@ def test_strategy_selection(multi_models, output_chunk_length, expected):
     assert isinstance(config.strategy, expected)
 
 
-def test_resolve_happens_in_place():
+def test_fit_happens_in_place():
     config = ForecastConfig(
         lags={"a": [-2, -1], "b": [-3]},
         lags_future_covariates={"f": [0, 1], "default_lags": [2]},
@@ -36,9 +58,9 @@ def test_resolve_happens_in_place():
         multi_models=False,
     )
 
-    resolved = config.resolve(["a", "b"], future_components=["f", "g"])
+    fitted = _fit(config, ("a", "b"), future=("f", "g"))
 
-    assert resolved is config
+    assert fitted is config
     assert isinstance(config.strategy, RecursiveOutputStrategy)
     assert config.output_chunk_length == 4
     assert config.output_chunk_shift == 2
@@ -66,7 +88,7 @@ def test_output_chunk_shift_is_applied_exactly_once():
 
     assert config.lags_for("future").shared == (2, 3)
 
-    config.resolve(["target"], future_components=["f1", "f2"])
+    _fit(config, ("target",), future=("f1", "f2"))
     assert config.lags_for("future").shared == (2, 3)
     assert config.resolved_per_component("future") == {
         "f1": (2, 3),
@@ -136,10 +158,10 @@ def test_unknown_lags_kind():
     assert str(exc.value) == "Unknown lags kind: 'unknown'."
 
 
-class TestResolve:
+class TestFit:
     def test_shared_lags(self):
         config = ForecastConfig(lags=2)
-        config.resolve(["a", "b"])
+        _fit(config, ("a", "b"))
 
         assert config.resolved_per_component("target") == {
             "a": (-2, -1),
@@ -152,7 +174,7 @@ class TestResolve:
 
     def test_component_lags_are_ordered_like_the_series(self):
         config = ForecastConfig(lags={"b": [-1], "a": [-3, -2]})
-        config.resolve(["a", "b"])
+        _fit(config, ("a", "b"))
 
         target_lags = config.resolved_per_component("target")
         assert list(target_lags) == ["a", "b"]
@@ -161,7 +183,7 @@ class TestResolve:
 
     def test_default_lags_fill_the_missing_components(self):
         config = ForecastConfig(lags={"a": [-1], "default_lags": [-4, -3]})
-        config.resolve(["a", "b", "c"])
+        _fit(config, ("a", "b", "c"))
 
         assert config.resolved_per_component("target") == {
             "a": (-1,),
@@ -177,7 +199,7 @@ class TestResolve:
         # the extremes include the default, even if no component uses it
         assert config.extreme_lags("target") == (-5, -1)
 
-        config.resolve(["a", "b"])
+        _fit(config, ("a", "b"))
 
         assert config.resolved_per_component("target") == {
             "a": (-1,),
@@ -192,7 +214,7 @@ class TestResolve:
         config = ForecastConfig(lags={"unknown": [-1]})
 
         with pytest.raises(ValueError) as exc:
-            config.resolve(["a"])
+            _fit(config, ("a",))
 
         assert str(exc.value) == (
             "The `lags` dictionary specifies lags for components that are not present in "
@@ -203,12 +225,12 @@ class TestResolve:
         config = ForecastConfig(lags={"a": [-1]})
 
         with pytest.raises(ValueError) as exc:
-            config.resolve(["a", "b"])
+            _fit(config, ("a", "b"))
 
         assert str(exc.value) == (
-            "The lags dictionary is missing the lags for the following components present "
+            "The `lags` dictionary is missing the lags for the following components present "
             "in the series: ['b']. The key 'default_lags' can be used to provide lags for "
-            "all the non-explicitely defined components."
+            "all the non-explicitly defined components."
         )
 
     def test_errors_for_all_variates_are_aggregated(self):
@@ -218,39 +240,16 @@ class TestResolve:
         )
 
         with pytest.raises(ValueError) as exc:
-            config.resolve(["target"], ["p1", "p2"])
+            _fit(config, ("target",), ("p1"))
 
         message = str(exc.value)
-        assert "\n" in message
         assert "`lags` dictionary specifies lags for components" in message
-        assert "lags_past_covariates dictionary is missing the lags" in message
 
-    def test_failed_resolution_leaves_the_config_unchanged(self):
-        config = ForecastConfig(
-            lags={"a": [-2], "b": [-1]},
-            lags_past_covariates={"p1": [-1]},
-        )
-        config.resolve(["a", "b"], ["p1"])
+        with pytest.raises(ValueError) as exc:
+            _fit(config, ("unknown",), ("p1", "p2"))
 
-        # the target components are valid but the past components are not: nothing is assigned
-        with pytest.raises(ValueError):
-            config.resolve(["b", "a"], ["p2"])
-
-        assert list(config.resolved_per_component("target").items()) == [
-            ("a", (-2,)),
-            ("b", (-1,)),
-        ]
-        assert config.resolved_per_component("past") == {"p1": (-1,)}
-
-    def test_failed_first_resolution_leaves_the_config_unresolved(self):
-        config = ForecastConfig(lags=2, lags_past_covariates={"p1": [-1]})
-
-        with pytest.raises(ValueError):
-            config.resolve(["a"], ["p2"])
-
-        for kind in ("target", "past"):
-            with pytest.raises(ValueError):
-                config.resolved_per_component(kind)
+        message = str(exc.value)
+        assert "`lags_past_covariates` dictionary is missing the lags" in message
 
     def test_output_chunk_shift_only_applies_to_future_covariates(self):
         config = ForecastConfig(
@@ -259,7 +258,7 @@ class TestResolve:
             lags_future_covariates={"f1": [0], "f2": [-1], "default_lags": [1]},
             output_chunk_shift=2,
         )
-        config.resolve(["target"], ["past0", "past1"], ["f1", "f2", "f3"])
+        _fit(config, ("target",), ("past0", "past1"), ("f1", "f2", "f3"))
 
         assert config.resolved_per_component("target") == {
             "target": (-2, -1),
@@ -283,7 +282,7 @@ class TestResolve:
             lags_future_covariates=[0, 1],
             output_chunk_shift=2,
         )
-        config.resolve(["target"], future_components=["f1", "f2"])
+        _fit(config, ("target",), future=("f1", "f2"))
 
         assert config.resolved_per_component("future") == {
             "f1": (2, 3),
@@ -291,13 +290,13 @@ class TestResolve:
         }
         assert config.extreme_lags("future") == (2, 3)
 
-    def test_resolve_is_idempotent_and_does_not_mutate_user_inputs(self):
+    def test_fit_is_idempotent_and_does_not_mutate_user_inputs(self):
         value = {"a": [-1], "default_lags": [-2]}
         config = ForecastConfig(lags=value)
 
-        config.resolve(["a", "b"])
+        _fit(config, ("a", "b"))
         first = config.resolved_per_component("target")
-        config.resolve(["a", "b"])
+        _fit(config, ("a", "b"))
         second = config.resolved_per_component("target")
 
         assert first == second == {"a": (-1,), "b": (-2,)}

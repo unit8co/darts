@@ -47,13 +47,6 @@ from darts.utils.multioutput import MultiOutputRegressor
 from darts.utils.utils import generate_index
 
 
-def legacy_lags(model, kind):
-    lags = model.config.lags_for(kind)
-    if lags is None:
-        return None
-    return lags.extreme_lags if lags.is_component_specific else lags.shared
-
-
 def train_test_split(series, split_ts):
     """
     Splits all provided TimeSeries instances into train and test sets according to the provided timestamp.
@@ -584,15 +577,6 @@ class TestSKLearnModels:
         with pytest.raises(ValueError):
             model(lags=None, lags_future_covariates={}, multi_models=mode)
 
-    def test_lag_views_are_not_public(self):
-        model = LinearRegressionModel(lags=2)
-        assert not hasattr(model, "lags")
-        assert not hasattr(model, "component_lags")
-
-        model.fit(self.sine_univariate1)
-        assert not hasattr(model, "lags")
-        assert not hasattr(model, "component_lags")
-
     @pytest.mark.parametrize("config", param_product([True, False], [1, 2]))
     def test_training_data_creation(self, config):
         """testing _get_training_data function"""
@@ -612,6 +596,11 @@ class TestSKLearnModels:
         else:
             max_samples_per_ts = 17
 
+        model_instance.fit(
+            series=self.target_series,
+            past_covariates=self.past_covariates,
+            future_covariates=self.future_covariates,
+        )
         training_samples, training_labels, _ = model_instance._create_lagged_data(
             series=self.target_series,
             past_covariates=self.past_covariates,
@@ -662,10 +651,10 @@ class TestSKLearnModels:
             multi_models=mode,
         )
         # `fit()` resolves the component-specific lags before calling `_create_lagged_data`
-        model_instance.config.resolve(
-            target_components=self.target_series[0].components,
-            past_components=self.past_covariates[0].components,
-            future_components=self.future_covariates[0].components,
+        model_instance.config.fit(
+            series=self.target_series,
+            past_covariates=self.past_covariates,
+            future_covariates=self.future_covariates,
         )
 
         max_samples_per_ts = 3
@@ -935,7 +924,7 @@ class TestSKLearnModels:
         model = model_cls(lags=4, use_static_covariates=True)
         model.fit(series)
         assert model.uses_static_covariates
-        assert model._static_covariates_shape == series.static_covariates.shape
+        assert model.config.static_covariates_shape == series.static_covariates.shape
         with pytest.raises(ValueError):
             model.predict(n=2, series=series.with_static_covariates(None))
 
@@ -956,7 +945,7 @@ class TestSKLearnModels:
         model = model_cls(lags=4, use_static_covariates=False)
         model.fit(series)
         assert not model.uses_static_covariates
-        assert model._static_covariates_shape is None
+        assert model.config.static_covariates_shape is None
         preds = model.predict(n=2, series=series.with_static_covariates(None))
         assert preds.static_covariates is None
 
@@ -964,7 +953,7 @@ class TestSKLearnModels:
         model = model_cls(lags=4, use_static_covariates=False)
         model.fit(series.with_static_covariates(None))
         assert not model.uses_static_covariates
-        assert model._static_covariates_shape is None
+        assert model.config.static_covariates_shape is None
         preds = model.predict(n=2, series=series)
         np.testing.assert_almost_equal(
             preds.static_covariates.values,
@@ -975,7 +964,7 @@ class TestSKLearnModels:
         model = model_cls(lags=4, use_static_covariates=True)
         model.fit([series, series])
         assert model.uses_static_covariates
-        assert model._static_covariates_shape == series.static_covariates.shape
+        assert model.config.static_covariates_shape == series.static_covariates.shape
         preds = model.predict(n=2, series=[series, series])
         for pred in preds:
             np.testing.assert_almost_equal(
@@ -1172,7 +1161,7 @@ class TestSKLearnModels:
             model_instance.fit(series=training_series)
         assert (
             f"Encountered ({training_series[0].width}, {training_series[1].width}, ...) "
-            f"target_series components." in str(err.value)
+            f"`series` components." in str(err.value)
         )
 
         # inconsistent number of components in past_covariates Sequence[TimeSeries]
@@ -1185,7 +1174,7 @@ class TestSKLearnModels:
             )
         assert (
             f"Encountered ({training_past_covs[0].width}, {training_past_covs[1].width}, ...) "
-            f"past_covariates components." in str(err.value)
+            f"`past_covariates` components." in str(err.value)
         )
 
         model_instance = model(lags=12, multi_models=mode)
@@ -1243,7 +1232,7 @@ class TestSKLearnModels:
                 past_covariates=past_covariates,
                 future_covariates=future_covariates,
             )
-        assert "Encountered (1, 2, ...) past_covariates components" in str(err.value)
+        assert "Encountered (1, 2, ...) `past_covariates` components" in str(err.value)
 
     def helper_test_models_accuracy(
         self,
@@ -1375,7 +1364,7 @@ class TestSKLearnModels:
         with pytest.raises(
             ValueError,
             match=(
-                r"^`target_series` must have at least "
+                r"^`series` must have at least "
                 r"`-min\(lags\) \+ output_chunk_shift \+ output_chunk_length` = 18 "
                 r"time steps; instead, it only has 6\.$"
             ),
@@ -1388,7 +1377,7 @@ class TestSKLearnModels:
         with pytest.raises(
             ValueError,
             match=(
-                r"^`target_series` must have at least "
+                r"^`series` must have at least "
                 r"`output_chunk_shift \+ output_chunk_length` = 8 "
                 r"time steps; instead, it only has 6\.$"
             ),
@@ -1402,7 +1391,7 @@ class TestSKLearnModels:
         with pytest.raises(
             ValueError,
             match=(
-                r"^Invalid validation set: `target_series` must have at least "
+                r"^Invalid validation set: `series` must have at least "
                 r"`-min\(lags\) \+ output_chunk_shift \+ output_chunk_length` = 18 "
                 r"time steps; instead, it only has 6\.$"
             ),
@@ -4270,7 +4259,7 @@ class TestSKLearnModels:
             series = series.stack(tg.sine_timeseries(length=n_s, column_name="sine"))
 
         lags = {
-            kind: list(legacy_lags(model, kind))
+            kind: model.config.extreme_lags(kind)
             for kind in ("target", "past", "future")
             if model.config.has_lags(kind)
         }

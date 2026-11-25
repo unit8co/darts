@@ -15,10 +15,9 @@ from sklearn.linear_model import (
 
 from darts.logging import get_logger
 from darts.models.forecasting.sklearn_model import (
-    FUTURE_LAGS_TYPE,
-    LAGS_TYPE,
     SKLearnModel,
 )
+from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import (
     _get_likelihood,

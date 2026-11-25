@@ -165,11 +165,6 @@ TRUSTED_PREFIXES: TrustedPrefixPolicy = (
 # Instantiating them does not compile code or spawn a process. CmdStan types
 # are intentionally absent: ``CmdStanModel.__init__`` compiles a Stan file.
 EXACT_STATE_CLASSES: frozenset[str] = frozenset({
-    # darts; forecast configuration state (dataclasses and strategy objects)
-    "darts.utils.data.tabularization.forecast_config.ForecastConfig",
-    "darts.utils.data.tabularization.lags.Lags",
-    "darts.utils.data.tabularization.output_chunk.DirectOutputStrategy",
-    "darts.utils.data.tabularization.output_chunk.RecursiveOutputStrategy",
     # boosters and non-BaseEstimator estimators (estimators covered via safe base below)
     "lightgbm.basic.Booster",
     "lightgbm.callback._EarlyStoppingCallback",
@@ -359,6 +354,9 @@ def _darts_core_allowed_bases() -> type | tuple[type, ...] | None:
         )
         from darts.models.filtering.filtering_model import FilteringModel
         from darts.models.forecasting.forecasting_model import ForecastingModel
+        from darts.utils.data.tabularization.forecast_config import ForecastConfig
+        from darts.utils.data.tabularization.lags import Lags
+        from darts.utils.data.tabularization.output_chunk import OutputChunkStrategy
         from darts.utils.likelihood_models.base import Likelihood, LikelihoodType
     except Exception:  # pragma: no cover
         return None
@@ -372,6 +370,9 @@ def _darts_core_allowed_bases() -> type | tuple[type, ...] | None:
         ForecastingModel,
         Likelihood,
         LikelihoodType,
+        ForecastConfig,
+        Lags,
+        OutputChunkStrategy,
     )
 
 

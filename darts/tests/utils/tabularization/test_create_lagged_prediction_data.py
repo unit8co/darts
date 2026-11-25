@@ -13,13 +13,12 @@ from darts.tests.parametrize_helpers import param_product
 from darts.tests.utils.tabularization._legacy_helpers import (
     _create_lagged_prediction_data,
 )
-from darts.utils.data.tabularization.features import LaggedFeatures
 from darts.utils.timeseries_generation import linear_timeseries
 from darts.utils.utils import n_steps_between
 
 
 def _to_numpy(features):
-    return features.to_numpy() if isinstance(features, LaggedFeatures) else features
+    return features
 
 
 class TestCreateLaggedPredictionData:
@@ -412,7 +411,7 @@ class TestCreateLaggedPredictionData:
             if all(lags_is_none):
                 continue
             X, times = _create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -443,7 +442,7 @@ class TestCreateLaggedPredictionData:
             assert X.shape[0] == len(feats_times)
             assert X.shape[0] == len(times[0])
             # Check that outputs match:
-            assert np.allclose(expected_X, X.to_numpy()[:, :, 0])
+            assert np.allclose(expected_X, _to_numpy(X)[:, :, 0])
             assert feats_times.equals(times[0])
 
     @pytest.mark.parametrize(
@@ -515,7 +514,7 @@ class TestCreateLaggedPredictionData:
             if all(lags_is_none):
                 continue
             X, times = _create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -546,7 +545,7 @@ class TestCreateLaggedPredictionData:
             assert X.shape[0] == len(feats_times)
             assert X.shape[0] == len(times[0])
             # Check that outputs match:
-            assert np.allclose(expected_X, X.to_numpy()[:, :, 0])
+            assert np.allclose(expected_X, _to_numpy(X)[:, :, 0])
             assert feats_times.equals(times[0])
 
     @pytest.mark.parametrize(
@@ -617,7 +616,7 @@ class TestCreateLaggedPredictionData:
                 continue
             # Using moving window method:
             X_mw, times_mw = _create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -629,7 +628,7 @@ class TestCreateLaggedPredictionData:
             )
             # Using time intersection method:
             X_ti, times_ti = _create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -693,7 +692,7 @@ class TestCreateLaggedPredictionData:
         assert X.shape[0] == len(expected_times)
         assert X.shape[0] == len(times[0])
         # Check that outputs match:
-        assert np.allclose(expected_X, X.to_numpy()[:, :, 0])
+        assert np.allclose(expected_X, _to_numpy(X)[:, :, 0])
         assert expected_times.equals(times[0])
 
     @pytest.mark.parametrize(
@@ -762,7 +761,7 @@ class TestCreateLaggedPredictionData:
             use_moving_windows=use_moving_windows,
         )
         assert times[0][0] == target.end_time() + target.freq
-        assert np.allclose(expected_X, X.to_numpy()[:, :, 0])
+        assert np.allclose(expected_X, _to_numpy(X)[:, :, 0])
 
     @pytest.mark.parametrize(
         "config",
@@ -791,7 +790,7 @@ class TestCreateLaggedPredictionData:
             use_moving_windows=use_moving_windows,
             uses_static_covariates=False,
         )
-        assert np.allclose(expected_X, X.to_numpy())
+        assert np.allclose(expected_X, _to_numpy(X))
         # Should only have one sample, generated for
         # `t = target.end_time() + lag * target.freq`:
         assert len(times) == 1
@@ -836,7 +835,7 @@ class TestCreateLaggedPredictionData:
             uses_static_covariates=False,
             use_moving_windows=use_moving_windows,
         )
-        assert np.allclose(expected_X, X.to_numpy())
+        assert np.allclose(expected_X, _to_numpy(X))
         assert len(times[0]) == 1
         assert times[0][0] == future.start_time()
 
@@ -880,7 +879,7 @@ class TestCreateLaggedPredictionData:
             uses_static_covariates=False,
             use_moving_windows=use_moving_windows,
         )
-        assert np.allclose(expected_X, X.to_numpy())
+        assert np.allclose(expected_X, _to_numpy(X))
         assert len(times[0]) == 1
         assert times[0][0] == target.end_time() + target.freq
 
@@ -911,7 +910,7 @@ class TestCreateLaggedPredictionData:
             lags_future_covariates=lags_future,
             uses_static_covariates=False,
         )
-        assert np.allclose(X.to_numpy(), expected_X)
+        assert np.allclose(_to_numpy(X), expected_X)
         assert len(times) == 2
         assert times[0].equals(expected_times_1)
         assert times[1].equals(expected_times_2)
@@ -958,7 +957,7 @@ class TestCreateLaggedPredictionData:
             lags_future_covariates=lags_future,
             uses_static_covariates=False,
         )
-        assert np.allclose(X.to_numpy(), expected_X)
+        assert np.allclose(_to_numpy(X), expected_X)
         assert times[0].equals(expected_times)
 
     def test_lagged_prediction_data_no_shared_times_error(self):
@@ -1022,8 +1021,7 @@ class TestCreateLaggedPredictionData:
                         use_moving_windows=use_moving_windows,
                     )
             assert str(err.value) == (
-                "`lags_future_covariates` lags are defined, but no future "
-                "components were provided."
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
             )
 
     def test_lagged_prediction_data_no_lags_specified_error(self):
@@ -1062,12 +1060,13 @@ class TestCreateLaggedPredictionData:
                     use_moving_windows=use_moving_windows,
                 )
             assert (
-                "`target_series` must have at least "
+                "`series` must have at least "
                 "`-min(lags) + max(lags) + 1` = 20 "
                 "time steps; instead, it only has 2."
             ) == str(err.value)
             with pytest.raises(ValueError) as err:
                 _create_lagged_prediction_data(
+                    target_series=series,
                     past_covariates=series,
                     lags_past_covariates=[-20, -1],
                     uses_static_covariates=False,
@@ -1117,6 +1116,7 @@ class TestCreateLaggedPredictionData:
             ) == str(err.value)
             # This should *not* throw an error:
             _create_lagged_prediction_data(
+                target_series=series,
                 future_covariates=series,
                 lags_future_covariates=[-1, 0, 1],
                 uses_static_covariates=False,
@@ -1157,8 +1157,7 @@ class TestCreateLaggedPredictionData:
                     use_moving_windows=use_moving_windows,
                 )
             assert str(err.value) == (
-                "`lags_future_covariates` lags are defined, but no future "
-                "components were provided."
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
             )
 
             # `target_series` without `lags` warns and is ignored.
@@ -1173,7 +1172,7 @@ class TestCreateLaggedPredictionData:
                 assert len(w) == 1
                 assert issubclass(w[0].category, UserWarning)
                 assert str(w[0].message) == (
-                    "`target_series` was specified without accompanying "
+                    "`series` was specified without accompanying "
                     "`lags` and, thus, will be ignored."
                 )
 
@@ -1186,6 +1185,4 @@ class TestCreateLaggedPredictionData:
                     uses_static_covariates=False,
                     use_moving_windows=use_moving_windows,
                 )
-            assert str(err.value) == (
-                "`target_series` must be specified when target lags are defined."
-            )
+            assert str(err.value) == ("`series` must be provided.")

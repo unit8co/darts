@@ -1,6 +1,12 @@
+import numpy as np
 import pytest
 
+from darts import TimeSeries
 from darts.utils.data.tabularization.lags import Lags
+
+
+def _build_series(columns: list[str]) -> TimeSeries:
+    return TimeSeries.from_values(np.zeros((1, len(columns))), columns=columns)
 
 
 class TestLagsParse:
@@ -236,14 +242,14 @@ class TestLagsParse:
         with pytest.raises(ValueError, match="have not been resolved yet"):
             _ = lags.resolved_extreme_lags
 
-        lags.resolve(["a", "b"])
+        lags.resolve(_build_series(["a", "b"]))
 
         # the resolution does not change the declared extremes; the resolved ones only
         # cover the lags of the actual components
         assert lags.extreme_lags == (-5, -1)
         assert lags.resolved_extreme_lags == (-3, -1)
 
-        lags.resolve(["a", "b", "c"])
+        lags.resolve(_build_series(["a", "b", "c"]))
         assert lags.resolved_extreme_lags == (-5, -1)
 
     def test_shared_resolved_extreme_lags_do_not_need_resolution(self):
@@ -262,13 +268,13 @@ class TestLagsParse:
     def test_resolve_is_idempotent_and_re_resolves(self):
         lags = Lags.parse({"a": [-1], "default_lags": [-2]}, kind="target")
 
-        assert lags.resolve(["a", "b"]) is None
+        lags.resolve(_build_series(["a", "b"]))
         assert lags.resolved_per_component == {"a": (-1,), "b": (-2,)}
 
-        lags.resolve(["a"])
+        lags.resolve(_build_series(["a"]))
         assert lags.resolved_per_component == {"a": (-1,)}
 
-        lags.resolve(["a", "b", "c"])
+        lags.resolve(_build_series(["a", "b", "c"]))
         assert lags.resolved_per_component == {
             "a": (-1,),
             "b": (-2,),
@@ -277,10 +283,10 @@ class TestLagsParse:
 
     def test_failed_resolution_keeps_the_previous_resolution(self):
         lags = Lags.parse({"a": [-1]}, kind="target")
-        lags.resolve(["a"])
+        lags.resolve(_build_series(["a"]))
 
         with pytest.raises(ValueError):
-            lags.resolve(["a", "b"])
+            lags.resolve(_build_series(["a", "b"]))
 
         assert lags.resolved_per_component == {"a": (-1,)}
 
@@ -288,18 +294,17 @@ class TestLagsParse:
         lags = Lags.parse({"a": [-1]}, kind="target")
 
         with pytest.raises(ValueError):
-            lags.resolve(["b"])
+            lags.resolve(_build_series(["b"]))
 
         with pytest.raises(ValueError):
             lags.resolved_per_component
 
     def test_shifted_resets_the_resolved_state(self):
         lags = Lags.parse(2, kind="target")
-        lags.resolve(["a"])
+        lags.resolve(_build_series(["a"]))
 
         shifted = lags.shifted(1)
 
         assert shifted.shared == (-1, 0)
-        with pytest.raises(ValueError):
-            shifted.resolved_per_component
         assert lags.resolved_per_component == {"a": (-2, -1)}
+        assert shifted.resolved_per_component == {"a": (-1, 0)}
