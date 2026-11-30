@@ -2,10 +2,7 @@
 
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization import (
-    ForecastConfig,
-    create_lagged_data,
-)
+from darts.utils.data.tabularization import ForecastConfig
 from darts.utils.data.tabularization.tabularization import _get_feature_times
 
 
@@ -81,8 +78,12 @@ def _create_lagged_training_data(
         multi_models=multi_models,
         uses_static_covariates=uses_static_covariates,
     )
-    data = create_lagged_data(
-        config,
+    config.fit(
+        series=target_series,
+        past_covariates=past_covariates,
+        future_covariates=future_covariates,
+    )
+    data = config.create_lagged_data(
         series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
@@ -118,8 +119,12 @@ def _create_lagged_prediction_data(
         lags_future_covariates=lags_future_covariates,
         uses_static_covariates=uses_static_covariates,
     )
-    data = create_lagged_data(
-        config,
+    config.fit(
+        series=target_series,
+        past_covariates=past_covariates,
+        future_covariates=future_covariates,
+    )
+    data = config.create_lagged_data(
         series=target_series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,

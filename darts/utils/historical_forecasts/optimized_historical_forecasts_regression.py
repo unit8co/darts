@@ -15,7 +15,6 @@ from numpy.lib.stride_tricks import sliding_window_view
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
-from darts.utils.data.tabularization.tabularization import create_lagged_data
 from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
 from darts.utils.utils import generate_index
@@ -166,8 +165,7 @@ def _optimized_historical_forecasts_regression(
 
         # extract lagged features;
         # X shape: (n_forecasts, n_lagged_features, n_samples = 1)
-        data = create_lagged_data(
-            config,
+        data = config.create_lagged_data(
             series=series_adjusted,
             past_covariates=(
                 None
@@ -185,7 +183,6 @@ def _optimized_historical_forecasts_regression(
             use_moving_windows=True,
             concatenate=False,
             show_warnings=False,
-            copy_config=False,
         )
 
         # -> (n_forecasts, n_lags)

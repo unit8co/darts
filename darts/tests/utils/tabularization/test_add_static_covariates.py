@@ -6,10 +6,7 @@ import pytest
 
 from darts import TimeSeries
 from darts.tests.parametrize_helpers import param_product
-from darts.utils.data.tabularization import (
-    ForecastConfig,
-    create_lagged_data,
-)
+from darts.utils.data.tabularization import ForecastConfig
 from darts.utils.data.tabularization.tabularization import (
     _add_static_covariates_to_lagged_data,
 )
@@ -130,6 +127,5 @@ class TestAddStaticToLaggedData:
         config.fit(target)
         assert "sc_statcov_target_linear" in config.feature_names
 
-        data = create_lagged_data(config, series=target, is_training=is_training)
-
+        data = config.create_lagged_data(series=target, is_training=is_training)
         np.testing.assert_allclose(data.X[:, -1, 0], 3.0)

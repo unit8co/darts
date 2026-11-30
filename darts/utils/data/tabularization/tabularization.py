@@ -5,11 +5,12 @@ Data Tabularization Methods
 Tabularization methods to convert time series data into tabular format for usage with SKLearn-like models.
 """
 
-import copy
+from __future__ import annotations
+
 import warnings
 from collections.abc import Sequence
 from functools import reduce
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
 import pandas as pd
@@ -19,7 +20,6 @@ from darts import TimeSeries
 from darts.logging import raise_log
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
 from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
-from darts.utils.data.tabularization.forecast_config import ForecastConfig
 from darts.utils.data.tabularization.lags import Lags
 from darts.utils.data.tabularization.utils import (
     FUTURE_COV,
@@ -35,6 +35,9 @@ from darts.utils.data.utils import _process_sample_weight
 from darts.utils.ts_utils import series2seq
 from darts.utils.utils import n_steps_between
 
+if TYPE_CHECKING:
+    from darts.utils.data.tabularization.forecast_config import ForecastConfig
+
 
 @overload
 def create_lagged_data(
@@ -43,15 +46,14 @@ def create_lagged_data(
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
     *,
+    is_training: Literal[True] = True,
     max_samples_per_ts: int | None = None,
     check_inputs: bool = True,
     use_moving_windows: bool = True,
-    is_training: Literal[True] = True,
     concatenate: bool = True,
     sample_weight: str | TimeSeriesLike | None = None,
     stride: int = 1,
     show_warnings: bool = True,
-    copy_config: bool = True,
 ) -> LaggedTrainingData: ...
 
 
@@ -62,16 +64,33 @@ def create_lagged_data(
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
     *,
+    is_training: Literal[False],
     max_samples_per_ts: int | None = None,
     check_inputs: bool = True,
     use_moving_windows: bool = True,
-    is_training: Literal[False] = False,
     concatenate: bool = True,
     sample_weight: str | TimeSeriesLike | None = None,
     stride: int = 1,
     show_warnings: bool = True,
-    copy_config: bool = True,
 ) -> LaggedInferenceData: ...
+
+
+@overload
+def create_lagged_data(
+    config: ForecastConfig,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    is_training: bool = True,
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+) -> LaggedTrainingData | LaggedInferenceData: ...
 
 
 def create_lagged_data(
@@ -80,15 +99,14 @@ def create_lagged_data(
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
     *,
+    is_training: bool = True,
     max_samples_per_ts: int | None = None,
     check_inputs: bool = True,
     use_moving_windows: bool = True,
-    is_training: bool = True,
     concatenate: bool = True,
     sample_weight: str | TimeSeriesLike | None = None,
     stride: int = 1,
     show_warnings: bool = True,
-    copy_config: bool = True,
 ) -> LaggedTrainingData | LaggedInferenceData:
     r"""
     Creates the features `X` and labels array `y` to train a lagged-variables `SKLearnModel` when
@@ -96,10 +114,9 @@ def create_lagged_data(
     already-trained model when `is_training = False`. In both cases, a list of time indices corresponding to
     each generated observation is also returned.
 
-    The lags, `output_chunk_length`, `output_chunk_shift` and `multi_models` are taken from `config`, a
+    The lags, `output_chunk_length`, `output_chunk_shift` and `multi_models` are taken from a `config`, a
     :class:`~darts.utils.data.tabularization.ForecastConfig` built with the same arguments as `SKLearnModel`.
-    A copy of `config` is fitted against the series via :meth:`~darts.utils.data.tabularization.ForecastConfig.fit`;
-    the caller's `config` object is not modified.
+    `config` must be fit before calling this function.
 
     Notes
     -----
@@ -165,7 +182,6 @@ def create_lagged_data(
     available at prediction time, by definition. Conversely, since the values of `future_covariates` are known into
     the future, the future covariates lags can contain negative, positive, and/or zero lag values (i.e. we *can* use
     the values of `future_covariates` at time `t` or beyond to predict the value of `series` at time `t`).
-    `ForecastConfig` validates the lags when it is created.
 
     The exact method used to construct `X` and `y` depends on whether all specified timeseries are
     of the same frequency or not:
@@ -206,11 +222,9 @@ def create_lagged_data(
     Parameters
     ----------
     config
-        The :class:`~darts.utils.data.tabularization.ForecastConfig` that defines the lags of the target series,
+        A fitted :class:`~darts.utils.data.tabularization.ForecastConfig` that defines the lags of the target series,
         past covariates and future covariates, `output_chunk_length`, `output_chunk_shift` and `multi_models`.
-        Lags passed as a dictionary are specific to each component of the corresponding series. A copy of `config`
-        is fitted via :meth:`~darts.utils.data.tabularization.ForecastConfig.fit`; the caller's `config` is not
-        modified.
+        Lags passed as a dictionary are specific to each component of the corresponding series.
     series
         The target series for the `SKLearnModel` to predict. Must be specified if `is_training = True`, or if `config`
         defines target lags. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
@@ -221,6 +235,12 @@ def create_lagged_data(
     future_covariates
         Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will use as inputs.
         Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
+    is_training
+        Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel` (i.e.
+        `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
+        `is_training = False`). If `is_training = True`, `series` must be specified, the output chunk settings of
+        `config` are used to build the labels, and a label array `y` is returned. Conversely, if `is_training = False`,
+        the returned `y` value is `None`.
     max_samples_per_ts
         Optionally, the maximum number of samples to be drawn for training/validation; only the most recent samples are
         kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time, especially in cases
@@ -234,12 +254,6 @@ def create_lagged_data(
         used, even when all provided series are of the same frequency. In general, setting to `True` results in faster
         tabularization at the potential cost of higher memory usage. See Notes for further details.
         `use_moving_windows = False` is not supported when `config` has component-specific lags.
-    is_training
-        Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel` (i.e.
-        `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
-        `is_training = False`). If `is_training = True`, `series` must be specified, the output chunk settings of
-        `config` are used to build the labels, and a label array `y` is returned. Conversely, if `is_training = False`,
-        the returned `y` value is `None`.
     concatenate
         Optionally, specifies that the feature and label arrays inside the returned
         :class:`~darts.utils.data.tabularization.LaggedData` should be concatenated along the sample axis instead of
@@ -275,6 +289,8 @@ def create_lagged_data(
     Raises
     ------
     ValueError
+        If ``config`` has not been fitted.
+    ValueError
         If the specified time series do not share any times for which features (and labels if `is_training = True`) can
         be constructed.
     ValueError
@@ -292,18 +308,11 @@ def create_lagged_data(
     ----------
     .. [1] https://otexts.com/fpp2/AR.html#AR
     """
+    if not config.is_fitted:
+        raise_log(ValueError("`ForecastConfig` must be fitted before tabularization."))
+
     if series is None:
         raise_log(ValueError(f"`{SERIES_KIND_KEYS[TARGET]}` must be provided."))
-
-    # TODO: `copy_config` not needed, no?
-    if copy_config:
-        config = copy.deepcopy(config).fit(
-            series=series,
-            past_covariates=past_covariates,
-            future_covariates=future_covariates,
-        )
-    elif not config.is_fitted:
-        raise_log(ValueError("`ForecastConfig` must be fitted before tabularization."))
 
     # ensure list of TimeSeries format
     series = series2seq(series)

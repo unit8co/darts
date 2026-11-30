@@ -15,7 +15,6 @@ from darts.explainability.shap_adapters.shap_adapter import (
 from darts.logging import get_logger, raise_log
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.tabularization import create_lagged_data
 from darts.utils.data.tabularization.utils import FUTURE_COV, PAST_COV
 from darts.utils.likelihood_models.sklearn import QuantileRegression
 from darts.utils.multioutput import MultiOutputMixin
@@ -159,8 +158,7 @@ class SKLearnShapAdapter(ShapAdapter):
         # use the fitted model's config as is: re-resolving it against the input series
         # would change the model's state
         config = self.model.config
-        data = create_lagged_data(
-            config,
+        data = config.create_lagged_data(
             series=series,
             past_covariates=(past_covariates if config.has_lags(PAST_COV) else None),
             future_covariates=(
@@ -168,7 +166,6 @@ class SKLearnShapAdapter(ShapAdapter):
             ),
             check_inputs=True,
             is_training=False,
-            copy_config=False,
         )
         indexes = data.times
         # Remove sample axis:

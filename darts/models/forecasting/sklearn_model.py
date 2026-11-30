@@ -72,7 +72,6 @@ from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils.data.tabularization.forecast_config import ForecastConfig
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
-    create_lagged_data,
 )
 from darts.utils.data.tabularization.utils import (
     FUTURE_COV,
@@ -587,8 +586,7 @@ class SKLearnModel(GlobalForecastingModel):
         sample_weight: TimeSeries | str | None = None,
         stride: int = 1,
     ):
-        data = create_lagged_data(
-            self.config,
+        data = self.config.create_lagged_data(
             series=series,
             past_covariates=past_covariates,
             future_covariates=future_covariates,
@@ -597,7 +595,6 @@ class SKLearnModel(GlobalForecastingModel):
             concatenate=True,
             sample_weight=sample_weight,
             stride=stride,
-            copy_config=False,
         )
         features, labels, sample_weights = data.X, data.y, data.sample_weights
         features = features[:, :, 0]

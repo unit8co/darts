@@ -6,18 +6,22 @@ Configuration shared by the tabularization, model and historical-forecast layers
 parsed lags and the output-chunk strategy, and is fitted in place against concrete series.
 """
 
-from typing import Self
+from typing import Literal, Self, overload
 
 import numpy as np
 
 from darts.logging import raise_log
 from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
 from darts.utils.data.tabularization.lags import (
     Lags,
 )
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
     LastStepOutputStrategy,
+)
+from darts.utils.data.tabularization.tabularization import (
+    create_lagged_data as _create_lagged_data,
 )
 from darts.utils.data.tabularization.utils import (
     FUTURE_COV,
@@ -117,7 +121,7 @@ class ForecastConfig:
         >>> from darts.utils.timeseries_generation import linear_timeseries
         >>> series = linear_timeseries(length=10)
         >>> config = ForecastConfig(lags=[-2, -1], output_chunk_length=2)
-        >>> data = create_lagged_data(config, series, is_training=True)
+        >>> data = config.create_lagged_data(series, is_training=True)
         >>> data.X.shape, data.y.shape
         ((7, 2, 1), (7, 2, 1))
         """
@@ -254,6 +258,87 @@ class ForecastConfig:
         ]
         self._is_fitted = True
         return self
+
+    @overload
+    def create_lagged_data(
+        self,
+        series: TimeSeriesLike,
+        past_covariates: TimeSeriesLike | None = None,
+        future_covariates: TimeSeriesLike | None = None,
+        *,
+        is_training: Literal[True] = True,
+        max_samples_per_ts: int | None = None,
+        check_inputs: bool = True,
+        use_moving_windows: bool = True,
+        concatenate: bool = True,
+        sample_weight: str | TimeSeriesLike | None = None,
+        stride: int = 1,
+        show_warnings: bool = True,
+    ) -> LaggedTrainingData: ...
+
+    @overload
+    def create_lagged_data(
+        self,
+        series: TimeSeriesLike,
+        past_covariates: TimeSeriesLike | None = None,
+        future_covariates: TimeSeriesLike | None = None,
+        *,
+        is_training: Literal[False],
+        max_samples_per_ts: int | None = None,
+        check_inputs: bool = True,
+        use_moving_windows: bool = True,
+        concatenate: bool = True,
+        sample_weight: str | TimeSeriesLike | None = None,
+        stride: int = 1,
+        show_warnings: bool = True,
+    ) -> LaggedInferenceData: ...
+
+    @overload
+    def create_lagged_data(
+        self,
+        series: TimeSeriesLike,
+        past_covariates: TimeSeriesLike | None = None,
+        future_covariates: TimeSeriesLike | None = None,
+        *,
+        is_training: bool = True,
+        max_samples_per_ts: int | None = None,
+        check_inputs: bool = True,
+        use_moving_windows: bool = True,
+        concatenate: bool = True,
+        sample_weight: str | TimeSeriesLike | None = None,
+        stride: int = 1,
+        show_warnings: bool = True,
+    ) -> LaggedTrainingData | LaggedInferenceData: ...
+
+    def create_lagged_data(
+        self,
+        series: TimeSeriesLike,
+        past_covariates: TimeSeriesLike | None = None,
+        future_covariates: TimeSeriesLike | None = None,
+        *,
+        is_training: bool = True,
+        max_samples_per_ts: int | None = None,
+        check_inputs: bool = True,
+        use_moving_windows: bool = True,
+        concatenate: bool = True,
+        sample_weight: str | TimeSeriesLike | None = None,
+        stride: int = 1,
+        show_warnings: bool = True,
+    ) -> LaggedTrainingData | LaggedInferenceData:
+        return _create_lagged_data(
+            config=self,
+            series=series,
+            past_covariates=past_covariates,
+            future_covariates=future_covariates,
+            max_samples_per_ts=max_samples_per_ts,
+            check_inputs=check_inputs,
+            use_moving_windows=use_moving_windows,
+            is_training=is_training,
+            concatenate=concatenate,
+            sample_weight=sample_weight,
+            stride=stride,
+            show_warnings=show_warnings,
+        )
 
     @property
     def is_fitted(self) -> bool:
