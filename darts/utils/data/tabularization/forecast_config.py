@@ -17,7 +17,7 @@ from darts.utils.data.tabularization.lags import (
 )
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
-    RecursiveOutputStrategy,
+    LastStepOutputStrategy,
 )
 from darts.utils.data.tabularization.utils import (
     FUTURE_COV,
@@ -151,8 +151,8 @@ class ForecastConfig:
 
         strategy_cls = (
             DirectOutputStrategy
-            if multi_models or output_chunk_length == 1
-            else RecursiveOutputStrategy
+            if (multi_models or multi_models is None) or output_chunk_length == 1
+            else LastStepOutputStrategy
         )
         self.strategy = strategy_cls(output_chunk_length)
         self.output_chunk_shift = output_chunk_shift
@@ -205,11 +205,11 @@ class ForecastConfig:
                         f"but no `{SERIES_KIND_KEYS[series_lags.kind]}` were provided."
                     )
                 )
-            series_lags.resolve(series_)
+            series_lags.fit(series_)
             components = get_single_series(series_).components.tolist()
 
             if series_lags.is_component_specific:
-                per_component = series_lags.resolved_per_component
+                per_component = series_lags.fitted_component_lags
                 # combine all the lags and sort them in ascending order across all the components
                 comp_lags_reordered = np.concatenate([
                     np.array(per_component[comp_name], dtype=int)
@@ -301,11 +301,11 @@ class ForecastConfig:
         lags = self.lags_for(kind)
         return None if lags is None else lags.extreme_lags
 
-    def resolved_per_component(
+    def fitted_component_lags(
         self, kind: LagsKind
     ) -> dict[str, tuple[int, ...]] | None:
         lags = self.lags_for(kind)
-        return None if lags is None else lags.resolved_per_component
+        return None if lags is None else lags.fitted_component_lags
 
     def is_component_specific(self, kind: LagsKind) -> bool:
         lags = self.lags_for(kind)

@@ -997,13 +997,13 @@ class TestShapExplainer:
         values = np.random.default_rng(0).normal(size=(60, 2))
         ts = TimeSeries.from_values(values, columns=["price", "power"])
         model.fit(ts)
-        expected_lags = list(model.config.resolved_per_component("target").items())
+        expected_lags = list(model.config.fitted_component_lags("target").items())
         expected_pred = model.predict(3, series=ts)
 
         ShapExplainer(model).explain(foreground_series=ts[["power", "price"]])
 
         assert (
-            list(model.config.resolved_per_component("target").items()) == expected_lags
+            list(model.config.fitted_component_lags("target").items()) == expected_lags
         )
         assert_array_equal(model.predict(3, series=ts).values(), expected_pred.values())
 

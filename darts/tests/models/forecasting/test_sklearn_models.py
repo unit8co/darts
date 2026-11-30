@@ -2868,7 +2868,7 @@ class TestSKLearnModels:
                 for lag_ in list_lags["lags_future_covariates"]
             )
 
-            future_lags = model2.config.resolved_per_component("future")
+            future_lags = model2.config.fitted_component_lags("future")
             if "default_lags" in dict_lags["lags_future_covariates"]:
                 # check that default lags
                 default_components = (

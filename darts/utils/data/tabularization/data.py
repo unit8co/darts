@@ -25,9 +25,3 @@ class LaggedData:
     y: np.ndarray | Sequence[np.ndarray] | None
     times: Sequence[pd.Index]
     sample_weights: np.ndarray | Sequence[np.ndarray] | None = None
-    feature_names: Sequence[str] | None = None
-    label_names: Sequence[str] | None = None
-
-    def to_numpy_X(self) -> np.ndarray | Sequence[np.ndarray]:
-        """Return the feature matrix ``X``."""
-        return self.X

@@ -75,7 +75,7 @@ def _optimized_historical_forecasts_regression(
     target_lags_obj = config.lags_for(TARGET)
     if target_lags_obj is not None:
         min_lag, max_lag = target_lags_obj.extreme_lags
-        target_lags = list(target_lags_obj.resolved_per_component.values())
+        target_lags = list(target_lags_obj.fitted_component_lags.values())
 
         # map which target component lag belongs to which position in X
         counter = 0

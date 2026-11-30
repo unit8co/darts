@@ -22,7 +22,10 @@ class OutputChunkStrategy(ABC):
     ):
         """Output Chunk Strategy.
 
-        Defines how ``SKLearnModel`` output positions are assigned to estimators.
+        Defines which estimators a ``SKLearnModel`` fits for the steps in ``output_chunk_length``, and how
+        they are used to predict an output chunk. The strategy only affects a single output chunk: for
+        ``n > output_chunk_length``, all strategies predict auto-regressively, by feeding back their
+        own predictions.
 
         Parameters
         ----------
@@ -31,13 +34,13 @@ class OutputChunkStrategy(ABC):
             :meth:`estimator_index` lie in ``[0, output_chunk_length - 1]``.
         pred_dim
             Number of target time steps predicted at once by each underlying estimator (equals
-            ``output_chunk_length`` for direct strategies, ``1`` for recursive ones).
+            ``output_chunk_length`` for :class:`DirectStrategy`, ``1`` for :class:`LastStepStrategy`).
         feature_lag_offset
             Offset subtracted from covariate lags and added to lookback when aligning lagged
-            features with training labels and during autoregressive prediction (``0`` for direct
-            strategies, ``output_chunk_length - 1`` for recursive ones).
+            features with training labels and during autoregressive prediction (``0`` for
+            :class:`DirectStrategy`, ``output_chunk_length - 1`` for :class:`LastStepStrategy`).
         name
-            Short strategy identifier (e.g. ``"direct"`` or ``"recursive"``), used to derive
+            Short strategy identifier (e.g. ``"direct"`` or ``"last_step"``), used to derive
             settings such as ``multi_models``.
         """
         if not isinstance(output_chunk_length, int) or isinstance(
@@ -155,9 +158,22 @@ class OutputChunkStrategy(ABC):
 
 
 class DirectOutputStrategy(OutputChunkStrategy):
-    """One estimator per horizon and target component (``multi_models=True``)."""
-
     def __init__(self, output_chunk_length: int):
+        """Direct Output Strategy.
+
+        Fits one independent estimator per step in ``output_chunk_length`` and target component
+        (``multi_models=True``).
+
+        - Fit: the estimator for step ``i`` is trained to predict the target at position ``i`` of the
+          output chunk.
+        - Predict: all steps in the output chunk are predicted at once from the same lagged features,
+          each by its own estimator.
+
+        Parameters
+        ----------
+        output_chunk_length : int
+            The length of the output chunk.
+        """
         super().__init__(
             output_chunk_length=output_chunk_length,
             pred_dim=output_chunk_length,
@@ -177,15 +193,29 @@ class DirectOutputStrategy(OutputChunkStrategy):
         return base * n_params + param_index
 
 
-class RecursiveOutputStrategy(OutputChunkStrategy):
-    """One estimator per target component predicting the last chunk step (``multi_models=False``)."""
-
+class LastStepOutputStrategy(OutputChunkStrategy):
     def __init__(self, output_chunk_length: int):
+        """Last-Step Output Strategy.
+
+        Fits a single estimator per target component, shared by all steps in ``output_chunk_length``
+        (``multi_models=False``).
+
+        - Fit: the estimator is only trained to predict the target at the last position of the output
+          chunk ``output_chunk_length - 1``.
+        - Predict: each step ``i`` is predicted by the same estimator, with the feature lags shifted back
+          by ``output_chunk_length - 1 - i`` steps. Earlier steps use older input data, and none of the
+          steps depend on each other's predictions.
+
+        Parameters
+        ----------
+        output_chunk_length : int
+            The length of the output chunk.
+        """
         super().__init__(
             output_chunk_length=output_chunk_length,
             pred_dim=1,
             feature_lag_offset=output_chunk_length - 1,
-            name="recursive",
+            name="last_step",
         )
 
     def _estimator_index(
@@ -197,3 +227,6 @@ class RecursiveOutputStrategy(OutputChunkStrategy):
         n_params: int = 1,
     ) -> int:
         return component * n_params + param_index
+
+
+# TODO: Add `ChainedOutputStrategy` for dir rec models

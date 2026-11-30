@@ -92,31 +92,31 @@ class TestLagsParse:
             (
                 "bad",
                 "target",
-                "`lags` - `default_lags`: must be either a strictly positive integer or a "
+                "`lags` - `shared_lags`: must be either a strictly positive integer or a "
                 "list. Given : <class 'str'>.",
             ),
             (
                 [1],
                 "target",
-                "`lags` - `default_lags`: list must contain only strictly negative "
+                "`lags` - `shared_lags`: list must contain only strictly negative "
                 "integers. Given: [1].",
             ),
             (
                 [-1.5],
                 "target",
-                "`lags` - `default_lags`: list must contain only strictly negative "
+                "`lags` - `shared_lags`: list must contain only strictly negative "
                 "integers. Given: [-1.5].",
             ),
             (
                 [0],
                 "target",
-                "`lags` - `default_lags`: list must contain only strictly negative "
+                "`lags` - `shared_lags`: list must contain only strictly negative "
                 "integers. Given: [0].",
             ),
             (
                 False,
                 "past",
-                "`lags_past_covariates` - `default_lags`: integer must be strictly "
+                "`lags_past_covariates` - `shared_lags`: integer must be strictly "
                 "positive . Given: False.",
             ),
             (
@@ -133,43 +133,43 @@ class TestLagsParse:
             (
                 1,
                 "future",
-                "`lags_future_covariates` - `default_lags`: must be either a tuple or a "
+                "`lags_future_covariates` - `shared_lags`: must be either a tuple or a "
                 "list. Given : <class 'int'>.",
             ),
             (
                 (1, -3),
                 "future",
-                "`lags_future_covariates` - `default_lags`: tuple must contain positive "
+                "`lags_future_covariates` - `shared_lags`: tuple must contain positive "
                 "integers. Given: (1, -3).",
             ),
             (
                 (1, 2, 3),
                 "future",
-                "`lags_future_covariates` - `default_lags`: tuple must be of length 2, and "
+                "`lags_future_covariates` - `shared_lags`: tuple must be of length 2, and "
                 "must contain two integers.",
             ),
             (
                 (1, True),
                 "future",
-                "`lags_future_covariates` - `default_lags`: tuple must contain integers, "
+                "`lags_future_covariates` - `shared_lags`: tuple must contain integers, "
                 "not bool.",
             ),
             (
                 (1, 1.0),
                 "future",
-                "`lags_future_covariates` - `default_lags`: tuple must be of length 2, and "
+                "`lags_future_covariates` - `shared_lags`: tuple must be of length 2, and "
                 "must contain two integers.",
             ),
             (
                 (0, 0),
                 "future",
-                "`lags_future_covariates` - `default_lags`: tuple cannot be (0, 0) as it "
+                "`lags_future_covariates` - `shared_lags`: tuple cannot be (0, 0) as it "
                 "corresponds to an empty list of lags.",
             ),
             (
                 [True],
                 "future",
-                "`lags_future_covariates` - `default_lags`: list must contain only "
+                "`lags_future_covariates` - `shared_lags`: list must contain only "
                 "integers. Given: [True].",
             ),
             (
@@ -181,7 +181,7 @@ class TestLagsParse:
             (
                 [],
                 "target",
-                "`lags` - `default_lags`: list must contain at least one lag.",
+                "`lags` - `shared_lags`: list must contain at least one lag.",
             ),
             (
                 {"a": []},
@@ -191,7 +191,7 @@ class TestLagsParse:
             (
                 [],
                 "future",
-                "`lags_future_covariates` - `default_lags`: list must contain at "
+                "`lags_future_covariates` - `shared_lags`: list must contain at "
                 "least one lag.",
             ),
             (
@@ -239,72 +239,72 @@ class TestLagsParse:
 
         # the declared extremes include the default, even if no component uses it
         assert lags.extreme_lags == (-5, -1)
-        with pytest.raises(ValueError, match="have not been resolved yet"):
-            _ = lags.resolved_extreme_lags
+        with pytest.raises(ValueError, match="have not been fitted yet"):
+            _ = lags.fitted_extreme_lags
 
-        lags.resolve(_build_series(["a", "b"]))
+        lags.fit(_build_series(["a", "b"]))
 
-        # the resolution does not change the declared extremes; the resolved ones only
+        # the resolution does not change the declared extremes; the fitted ones only
         # cover the lags of the actual components
         assert lags.extreme_lags == (-5, -1)
-        assert lags.resolved_extreme_lags == (-3, -1)
+        assert lags.fitted_extreme_lags == (-3, -1)
 
-        lags.resolve(_build_series(["a", "b", "c"]))
-        assert lags.resolved_extreme_lags == (-5, -1)
+        lags.fit(_build_series(["a", "b", "c"]))
+        assert lags.fitted_extreme_lags == (-5, -1)
 
-    def test_shared_resolved_extreme_lags_do_not_need_resolution(self):
+    def test_shared_fitted_extreme_lags_do_not_need_fit(self):
         lags = Lags.parse([-4, -2], kind="target")
 
-        assert lags.extreme_lags == lags.resolved_extreme_lags == (-4, -2)
+        assert lags.extreme_lags == lags.fitted_extreme_lags == (-4, -2)
 
-    def test_resolved_per_component_requires_resolution(self):
+    def test_fitted_per_component_requires_fit(self):
         lags = Lags.parse(2, kind="target")
 
         with pytest.raises(ValueError) as exc:
-            lags.resolved_per_component
+            lags.fitted_component_lags
 
-        assert "`Lags` have not been resolved yet" in str(exc.value)
+        assert "`Lags` have not been fitted yet" in str(exc.value)
 
-    def test_resolve_is_idempotent_and_re_resolves(self):
+    def test_fit_is_idempotent_and_refits(self):
         lags = Lags.parse({"a": [-1], "default_lags": [-2]}, kind="target")
 
-        lags.resolve(_build_series(["a", "b"]))
-        assert lags.resolved_per_component == {"a": (-1,), "b": (-2,)}
+        lags.fit(_build_series(["a", "b"]))
+        assert lags.fitted_component_lags == {"a": (-1,), "b": (-2,)}
 
-        lags.resolve(_build_series(["a"]))
-        assert lags.resolved_per_component == {"a": (-1,)}
+        lags.fit(_build_series(["a"]))
+        assert lags.fitted_component_lags == {"a": (-1,)}
 
-        lags.resolve(_build_series(["a", "b", "c"]))
-        assert lags.resolved_per_component == {
+        lags.fit(_build_series(["a", "b", "c"]))
+        assert lags.fitted_component_lags == {
             "a": (-1,),
             "b": (-2,),
             "c": (-2,),
         }
 
-    def test_failed_resolution_keeps_the_previous_resolution(self):
+    def test_failed_fitting_keeps_the_previous_resolution(self):
         lags = Lags.parse({"a": [-1]}, kind="target")
-        lags.resolve(_build_series(["a"]))
+        lags.fit(_build_series(["a"]))
 
         with pytest.raises(ValueError):
-            lags.resolve(_build_series(["a", "b"]))
+            lags.fit(_build_series(["a", "b"]))
 
-        assert lags.resolved_per_component == {"a": (-1,)}
+        assert lags.fitted_component_lags == {"a": (-1,)}
 
-    def test_failed_first_resolution_stays_unresolved(self):
+    def test_failed_first_resolution_stays_unfitted(self):
         lags = Lags.parse({"a": [-1]}, kind="target")
 
         with pytest.raises(ValueError):
-            lags.resolve(_build_series(["b"]))
+            lags.fit(_build_series(["b"]))
 
         with pytest.raises(ValueError):
-            lags.resolved_per_component
+            lags.fitted_component_lags
 
-    def test_shifted_resets_the_resolved_state(self):
+    def test_shifted_uses_the_fitted_state(self):
         lags = Lags.parse(2, kind="target")
-        lags.resolve(_build_series(["a"]))
+        lags.fit(_build_series(["a"]))
 
         shifted = lags.shifted(1)
 
         assert shifted.shared == (-1, 0)
-        assert lags.resolved_per_component == {"a": (-2, -1)}
-        assert shifted.resolved_per_component == {"a": (-1, 0)}
+        assert lags.fitted_component_lags == {"a": (-2, -1)}
+        assert shifted.fitted_component_lags == {"a": (-1, 0)}

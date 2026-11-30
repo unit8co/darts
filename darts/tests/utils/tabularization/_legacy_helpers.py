@@ -175,8 +175,6 @@ def _get_feature_times_legacy(
     return_min_and_max_lags: bool = False,
     show_warnings: bool = True,
 ):
-    if is_training and target_series is None:
-        raise ValueError("Must specify `target_series` when `is_training = True`.")
     config = _config(
         lags=lags,
         lags_past_covariates=lags_past_covariates,

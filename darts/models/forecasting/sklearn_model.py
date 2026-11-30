@@ -321,7 +321,7 @@ class SKLearnModel(GlobalForecastingModel):
             # create a mapping of lags to components; the lags resolved in `fit()` cover every component
             # (in the same order as in the series), for both shared and component-specific lags
             component_lags: dict[int, list[str]] = {}
-            for comp_name, comp_lags in lags_obj.resolved_per_component.items():
+            for comp_name, comp_lags in lags_obj.fitted_component_lags.items():
                 for lag in comp_lags:
                     component_lags.setdefault(lag, []).append(comp_name)
 

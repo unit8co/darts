@@ -1,7 +1,9 @@
 import pandas as pd
 import pytest
 
-from darts.utils.data.tabularization.tabularization import _get_shared_times_bounds
+from darts.utils.data.tabularization.tabularization import (
+    _get_shared_times_bounds as get_shared_times_bounds,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 
 
@@ -31,7 +33,7 @@ class TestGetSharedTimesBounds:
                 start=pd.Timestamp("1/2/2000"), end=pd.Timestamp("1/20/2000"), freq="2d"
             )
         expected_bounds = (series_2.start_time(), series_1.end_time())
-        assert _get_shared_times_bounds(series_1, series_2) == expected_bounds
+        assert get_shared_times_bounds(series_1, series_2) == expected_bounds
 
     def test_shared_times_bounds_time_idx_inputs(self):
         """
@@ -46,24 +48,20 @@ class TestGetSharedTimesBounds:
         expected_bounds = (series_2.start_time(), series_1.end_time())
         # Pass only `series_1.time_index` - bounds are just start and
         # end times of this series:
-        assert _get_shared_times_bounds(series_1.time_index) == (
+        assert get_shared_times_bounds(series_1.time_index) == (
             series_1.start_time(),
             series_1.end_time(),
         )
         # Pass only `series_2.time_index` - bounds are just start and
         # end times of this series:
-        assert _get_shared_times_bounds(series_2.time_index) == (
+        assert get_shared_times_bounds(series_2.time_index) == (
             series_2.start_time(),
             series_2.end_time(),
         )
+        assert get_shared_times_bounds(series_1.time_index, series_2) == expected_bounds
+        assert get_shared_times_bounds(series_1, series_2.time_index) == expected_bounds
         assert (
-            _get_shared_times_bounds(series_1.time_index, series_2) == expected_bounds
-        )
-        assert (
-            _get_shared_times_bounds(series_1, series_2.time_index) == expected_bounds
-        )
-        assert (
-            _get_shared_times_bounds(series_1.time_index, series_2.time_index)
+            get_shared_times_bounds(series_1.time_index, series_2.time_index)
             == expected_bounds
         )
 
@@ -98,7 +96,7 @@ class TestGetSharedTimesBounds:
         )
         expected_bounds = (subsubseries.start_time(), subsubseries.end_time())
         assert (
-            _get_shared_times_bounds(series, subseries, subsubseries) == expected_bounds
+            get_shared_times_bounds(series, subseries, subsubseries) == expected_bounds
         )
 
     @pytest.mark.parametrize(
@@ -119,9 +117,9 @@ class TestGetSharedTimesBounds:
                 start=pd.Timestamp("1/1/2000"), length=5, freq="d"
             )
         expected = (series.start_time(), series.end_time())
-        assert _get_shared_times_bounds(series) == expected
-        assert _get_shared_times_bounds(series, series) == expected
-        assert _get_shared_times_bounds(series, series, series) == expected
+        assert get_shared_times_bounds(series) == expected
+        assert get_shared_times_bounds(series, series) == expected
+        assert get_shared_times_bounds(series, series, series) == expected
 
     def test_shared_times_bounds_unspecified_inputs(self):
         """
@@ -134,13 +132,13 @@ class TestGetSharedTimesBounds:
         # `None` is passed alonside a non-`None` input:
         series = linear_timeseries(start=0, length=5, freq=1)
         expected = (series.start_time(), series.end_time())
-        assert _get_shared_times_bounds(series, None) == expected
-        assert _get_shared_times_bounds(None, series) == expected
-        assert _get_shared_times_bounds(None, series, None) == expected
+        assert get_shared_times_bounds(series, None) == expected
+        assert get_shared_times_bounds(None, series) == expected
+        assert get_shared_times_bounds(None, series, None) == expected
 
         # `None` should be returned if no series specified:
-        assert _get_shared_times_bounds(None) is None
-        assert _get_shared_times_bounds(None, None, None) is None
+        assert get_shared_times_bounds(None) is None
+        assert get_shared_times_bounds(None, None, None) is None
 
     @pytest.mark.parametrize(
         "series_type",
@@ -168,11 +166,11 @@ class TestGetSharedTimesBounds:
                 start=pd.Timestamp("1/1/2000"), length=3, freq="d"
             )
             series_2 = linear_timeseries(start=series_1.end_time(), length=2, freq="2d")
-        assert _get_shared_times_bounds(series, series) == (
+        assert get_shared_times_bounds(series, series) == (
             series.start_time(),
             series.end_time(),
         )
-        assert _get_shared_times_bounds(series_1, series_2) == (
+        assert get_shared_times_bounds(series_1, series_2) == (
             series_1.end_time(),
             series_2.start_time(),
         )
@@ -199,8 +197,8 @@ class TestGetSharedTimesBounds:
             series_2 = linear_timeseries(
                 start=series_1.end_time() + pd.Timedelta("1d"), length=6, freq="2d"
             )
-        assert _get_shared_times_bounds(series_1, series_2) is None
-        assert _get_shared_times_bounds(series_2, series_1, series_2) is None
+        assert get_shared_times_bounds(series_1, series_2) is None
+        assert get_shared_times_bounds(series_2, series_1, series_2) is None
 
     def test_shared_times_bounds_different_time_idx_types_error(self):
         """
@@ -211,7 +209,7 @@ class TestGetSharedTimesBounds:
         series_1 = linear_timeseries(start=1, length=5, freq=1)
         series_2 = linear_timeseries(start=pd.Timestamp("1/1/2000"), length=5, freq="d")
         with pytest.raises(ValueError) as err:
-            _get_shared_times_bounds(series_1, series_2)
+            get_shared_times_bounds(series_1, series_2)
         assert (
             "Specified series and/or times must all "
             "have the same type of `time_index` (i.e. all "
@@ -224,6 +222,6 @@ class TestGetSharedTimesBounds:
         handed a non-`None` input that has no timesteps.
         """
         series = linear_timeseries(start=0, length=0, freq=1)
-        assert _get_shared_times_bounds(series) is None
-        assert _get_shared_times_bounds(series.time_index) is None
-        assert _get_shared_times_bounds(series, series.time_index) is None
+        assert get_shared_times_bounds(series) is None
+        assert get_shared_times_bounds(series.time_index) is None
+        assert get_shared_times_bounds(series, series.time_index) is None

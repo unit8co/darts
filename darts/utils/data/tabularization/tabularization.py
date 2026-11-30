@@ -418,8 +418,6 @@ def create_lagged_data(
         y=y,
         times=times,
         sample_weights=sample_weights,
-        feature_names=config.feature_names,
-        label_names=config.label_names,
     )
 
 
@@ -744,7 +742,7 @@ def _get_lagged_indices(config: ForecastConfig):
             # Lags are grouped by component, extracted from the same window
             lags_extract_i = [
                 np.array(c_lags, dtype=int)
-                for c_lags in lags_i.resolved_per_component.values()
+                for c_lags in lags_i.fitted_component_lags.values()
             ]
             # Sort the lags across the components in ascending order
             lags_order_i = np.concatenate(lags_extract_i).argsort(**STABLE_SORT_KWARGS)
@@ -1168,7 +1166,7 @@ def _create_lagged_data_autoregression(
             # for component-specific lags, sort by lags and components and then extract
             lagged_data = _extract_component_lags_autoregression(
                 values_matrix=values_matrix,
-                component_lags=lags.resolved_per_component,
+                component_lags=lags.fitted_component_lags,
                 lags_shift=lags_shift,
             )
         X.append(lagged_data.reshape(series_length * num_samples, -1))
@@ -1390,7 +1388,7 @@ def _get_feature_times(
         is_label_series = is_training and kind == TARGET
         times_i = series_i.time_index if series_specified else None
         # ``resolved_extreme_lags`` (not ``extreme_lags``) for component-specific lags with ``default_lags``.
-        lags_extent = lags_i.resolved_extreme_lags if lags_specified else None
+        lags_extent = lags_i.fitted_extreme_lags if lags_specified else None
         max_lag_i = -lags_extent[0] if lags_specified else None
         min_lag_i = -lags_extent[1] if lags_specified else None
         if is_label_series:
@@ -1761,7 +1759,7 @@ def _check_series_length(
     if not (is_label_series or lags_specified):
         return
 
-    lags_extent = lags.resolved_extreme_lags if lags_specified else None
+    lags_extent = lags.fitted_extreme_lags if lags_specified else None
     if is_label_series:
         minimum_len = (
             (-lags_extent[0] if lags_specified else 0)

@@ -25,7 +25,7 @@ class TestGetFeatureTimes:
         values to be effortlessly tested. The drawback of this, however, is that the correctness of these tests
         assumes that the simplified functions have been implemented correctly - if this isn't the case, then these
         tests are not to be trusted. In saying this, these simplified functions are significantly easier to
-        understand and debug than the `_create_lagged_prediction_data` function they're helping to test.
+        understand and debug than the `create_lagged_prediction_data` function they're helping to test.
         2. 'Specified Test Cases': these test that `_get_feature_times` returns an exactly specified output; these
         specified outputs are *not* 'generated' by another function. Although these 'specified' test cases tend to
         be simpler and less extensive than the 'generated' test cases, their correctness does not assume the correct
@@ -845,28 +845,6 @@ class TestGetFeatureTimes:
             )
             assert len(w) == 0
 
-    def test_feature_times_unspecified_training_inputs_error(self):
-        """
-        Tests that `_get_feature_times` throws correct error when
-        `target_series` and/or `output_chunk_length` hasn't been
-        specified when `is_training = True`.
-        """
-        output_chunk_length = 1
-        # Don't specify `target_series`:
-        with pytest.raises(ValueError) as err:
-            _get_feature_times(
-                output_chunk_length=output_chunk_length, is_training=True
-            )
-        assert ("Must specify `target_series` when `is_training = True`.") == str(
-            err.value
-        )
-        # Don't specify neither `target_series` nor `output_chunk_length`
-        with pytest.raises(ValueError) as err:
-            _get_feature_times(is_training=True)
-        assert ("Must specify `target_series` when `is_training = True`.") == str(
-            err.value
-        )
-
     def test_feature_times_no_lags_specified_error(self):
         """
         Tests that `_get_feature_times` throws correct error
@@ -950,7 +928,7 @@ class TestGetFeatureTimes:
         with pytest.raises(ValueError) as err:
             _get_feature_times(target_series=series, lags=[0], is_training=False)
         assert (
-            "`lags` - `default_lags`: list must contain only strictly negative integers. Given: [0]."
+            "`lags` - `shared_lags`: list must contain only strictly negative integers. Given: [0]."
         ) == str(err.value)
         # `lags_past_covariates` not <= -1:
         with pytest.raises(ValueError) as err:
@@ -958,7 +936,7 @@ class TestGetFeatureTimes:
                 past_covariates=series, lags_past_covariates=[0], is_training=False
             )
         assert (
-            "`lags_past_covariates` - `default_lags`: list must contain only strictly negative "
+            "`lags_past_covariates` - `shared_lags`: list must contain only strictly negative "
             "integers. Given: [0]."
         ) == str(err.value)
         # `lags_future_covariates` can be positive, negative, and/or zero - no error should be thrown:

@@ -13,6 +13,7 @@ from darts.logging import raise_log
 from darts.typing import TimeSeriesLike
 from darts.utils.data.tabularization.utils import (
     _DEFAULT_LAGS_KEY,
+    _SHARED_LAGS_KEY,
     FUTURE_LAGS_TYPE,
     LAGS_KIND_KEYS,
     LAGS_TYPE,
@@ -35,7 +36,7 @@ class Lags:
 
         A ``Lags`` instance is either shared by every component of the series (``shared``) or
         component-specific (``component_lags``, with an optional ``default``). It is parsed with
-        :meth:`parse`, resolved in place against the actual components with :meth:`resolve`, and can be
+        :meth:`parse`, fitted in place on the actual components with :meth:`fit`, and can be
         shifted with :meth:`shifted`.
 
         Parameters
@@ -68,7 +69,7 @@ class Lags:
             raise_log(
                 ValueError("`Lags` must define shared or component-specific lags.")
             )
-        self._resolved: dict[str, tuple[int, ...]] | None = None
+        self._fitted: dict[str, tuple[int, ...]] | None = None
 
     @classmethod
     def parse(cls, lags: LAGS_TYPE | FUTURE_LAGS_TYPE, kind: LagsKind) -> Self:
@@ -86,7 +87,7 @@ class Lags:
         if not isinstance(lags, dict):
             return cls(
                 kind=kind,
-                shared=_normalize_component_lags(lags, _DEFAULT_LAGS_KEY, kind),
+                shared=_normalize_component_lags(lags, _SHARED_LAGS_KEY, kind),
             )
 
         if len(lags) == 0:
@@ -114,17 +115,17 @@ class Lags:
                 component_lags[comp_name] = normalized
         return cls(kind=kind, component_lags=component_lags, default=default)
 
-    def resolve(self, series: TimeSeriesLike) -> None:
-        """Resolve the lags in place against the components of the series.
+    def fit(self, series: TimeSeriesLike) -> None:
+        """Fit the lags in place on the components of the series.
 
         Parameters
         ----------
         series
-            The series to resolve the lags against.
+            The series to fit the lags on.
         """
         components = tuple(get_single_series(series).components)
         if self.shared is not None:
-            self._resolved = {comp: self.shared for comp in components}
+            self._fitted = {comp: self.shared for comp in components}
             return
 
         required = set(components)
@@ -150,7 +151,7 @@ class Lags:
                     "be used to provide lags for all the non-explicitly defined components."
                 )
             )
-        self._resolved = {
+        self._fitted = {
             comp: self.component_lags.get(comp, self.default) for comp in components
         }
 
@@ -177,10 +178,10 @@ class Lags:
                 None if self.default is None else tuple(lag + n for lag in self.default)
             ),
         )
-        if self._resolved is not None:
-            lags_shifted._resolved = {
+        if self._fitted is not None:
+            lags_shifted._fitted = {
                 comp: tuple(lag + n for lag in lags)
-                for comp, lags in self._resolved.items()
+                for comp, lags in self._fitted.items()
             }
         return lags_shifted
 
@@ -189,12 +190,12 @@ class Lags:
         return self.shared is None
 
     @property
-    def resolved_per_component(self) -> dict[str, tuple[int, ...]]:
-        if self._resolved is None:
+    def fitted_component_lags(self) -> dict[str, tuple[int, ...]]:
+        if self._fitted is None:
             raise_log(
-                ValueError("`Lags` have not been resolved yet; call `resolve()` first.")
+                ValueError("`Lags` have not been fitted yet; call `fit()` first.")
             )
-        return self._resolved
+        return self._fitted
 
     @property
     def extreme_lags(self) -> tuple[int, int]:
@@ -212,17 +213,17 @@ class Lags:
         return _min_max(values)
 
     @property
-    def resolved_extreme_lags(self) -> tuple[int, int]:
-        """The minimum and maximum of the lags used by the resolved components.
+    def fitted_extreme_lags(self) -> tuple[int, int]:
+        """The minimum and maximum of the lags used by the fitted components.
 
         Differs from :meth:`extreme_lags` when ``default_lags`` is declared but unused by any
-        resolved component. Tabularization uses this property for feature times and length checks.
+        fitted component. Tabularization uses this property for feature times and length checks.
         """
         if self.shared is not None:
             values = list(self.shared)
         else:
             values = [
-                lag for lags in self.resolved_per_component.values() for lag in lags
+                lag for lags in self.fitted_component_lags.values() for lag in lags
             ]
         return _min_max(values)
 

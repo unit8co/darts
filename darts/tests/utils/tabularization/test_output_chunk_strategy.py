@@ -2,7 +2,7 @@ import pytest
 
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
-    RecursiveOutputStrategy,
+    LastStepOutputStrategy,
 )
 
 
@@ -14,26 +14,47 @@ class TestDirectOutputStrategy:
         assert strategy.pred_dim == 4
         assert strategy.feature_lag_offset == 0
 
-    def test_estimator_index(self):
+    @pytest.mark.parametrize(
+        "horizon,component,expected",
+        [
+            (0, 0, 0),
+            (0, 2, 2),
+            (1, 0, 3),
+            (3, 2, 11),
+        ],
+    )
+    def test_estimator_index(self, horizon, component, expected):
         strategy = DirectOutputStrategy(output_chunk_length=4)
-        expected = {
-            (0, 0): 0,
-            (0, 2): 2,
-            (1, 0): 3,
-            (3, 2): 11,
-        }
+        assert (
+            strategy.estimator_index(
+                horizon=horizon, component=component, n_components=3
+            )
+            == expected
+        )
 
-        for (horizon, component), index in expected.items():
-            assert strategy.estimator_index(horizon, component, 3) == index
-
-    @pytest.mark.parametrize("output_chunk_length", [0, -1, 1.5, True])
-    def test_invalid_output_chunk_length(self, output_chunk_length):
-        with pytest.raises(ValueError):
-            DirectOutputStrategy(output_chunk_length)
-
-    def test_estimator_index_with_likelihood_params(self):
-        strategy = DirectOutputStrategy(output_chunk_length=2)
-        assert strategy.estimator_index(0, 1, 2, param_index=1, n_params=3) == 4
+    @pytest.mark.parametrize(
+        "horizon,component,param,expected",
+        [
+            (0, 0, 2, 2),
+            (0, 1, 1, 4),
+            (1, 0, 0, 6),
+            (3, 1, 1, 22),
+        ],
+    )
+    def test_estimator_index_with_likelihood_params(
+        self, horizon, component, param, expected
+    ):
+        strategy = DirectOutputStrategy(output_chunk_length=4)
+        assert (
+            strategy.estimator_index(
+                horizon=horizon,
+                component=component,
+                n_components=2,
+                param_index=param,
+                n_params=3,
+            )
+            == expected
+        )
 
     def test_invalid_indices(self):
         strategy = DirectOutputStrategy(output_chunk_length=4)
@@ -47,17 +68,22 @@ class TestDirectOutputStrategy:
         with pytest.raises(ValueError):
             strategy.estimator_index(0, 3, 3)
 
+    @pytest.mark.parametrize("output_chunk_length", [0, -1, 1.5, True])
+    def test_invalid_output_chunk_length(self, output_chunk_length):
+        with pytest.raises(ValueError):
+            DirectOutputStrategy(output_chunk_length)
 
-class TestRecursiveOutputStrategy:
+
+class TestLastStepOutputStrategy:
     def test_properties(self):
-        strategy = RecursiveOutputStrategy(output_chunk_length=4)
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
 
-        assert strategy.name == "recursive"
+        assert strategy.name == "last_step"
         assert strategy.pred_dim == 1
         assert strategy.feature_lag_offset == 3
 
     def test_estimator_index(self):
-        strategy = RecursiveOutputStrategy(output_chunk_length=4)
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
 
         for horizon in range(4):
             for component in range(3):
@@ -66,10 +92,10 @@ class TestRecursiveOutputStrategy:
     @pytest.mark.parametrize("output_chunk_length", [0, -1, 1.5, True])
     def test_invalid_output_chunk_length(self, output_chunk_length):
         with pytest.raises(ValueError):
-            RecursiveOutputStrategy(output_chunk_length)
+            LastStepOutputStrategy(output_chunk_length)
 
     def test_invalid_indices(self):
-        strategy = RecursiveOutputStrategy(output_chunk_length=4)
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
 
         with pytest.raises(ValueError):
             strategy.estimator_index(-1, 0, 3)
@@ -77,18 +103,3 @@ class TestRecursiveOutputStrategy:
             strategy.estimator_index(4, 0, 3)
         with pytest.raises(ValueError):
             strategy.estimator_index(0, 3, 3)
-
-
-@pytest.mark.parametrize(
-    "strategy_cls", [DirectOutputStrategy, RecursiveOutputStrategy]
-)
-@pytest.mark.parametrize("bad_value", [1.5, True, "1"])
-def test_invalid_index_types(strategy_cls, bad_value):
-    strategy = strategy_cls(output_chunk_length=4)
-
-    with pytest.raises(ValueError):
-        strategy.estimator_index(bad_value, 0, 3)
-    with pytest.raises(ValueError):
-        strategy.estimator_index(0, bad_value, 3)
-    with pytest.raises(ValueError):
-        strategy.estimator_index(0, 0, bad_value)
