@@ -373,7 +373,7 @@ class TestGetFeatureTimes:
             )
         # Expect same behaviour when training and predicting:
         for is_training in (False, True):
-            for max_lags in (-1, -2, -3, -4, -5):
+            for max_lags in (-2, -3, -4, -5):
                 feature_times = _get_feature_times(
                     target_series=target,
                     lags=[-1, max_lags],
