@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from darts import TimeSeries
-from darts.utils.data.tabularization import ForecastConfig
+from darts.utils.data.tabularization import Tabularizer
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
 )
@@ -15,10 +15,10 @@ class TestCreateLaggedDataAutoregression:
         n = 12
         values = np.arange(n, dtype=float).reshape(n, 1)
         target = TimeSeries.from_values(values)
-        config = ForecastConfig(
+        tabularizer = Tabularizer(
             lags=3, output_chunk_length=2, multi_models=multi_models
         )
-        config.fit(series=target)
+        tabularizer.fit(series=target)
 
         actual = _create_lagged_data_autoregression(
             series=[target],
@@ -26,7 +26,7 @@ class TestCreateLaggedDataAutoregression:
             last_step_shift=0,
             series_matrix=values.reshape(1, n, 1),
             covariate_matrices={},
-            config=config,
+            tabularizer=tabularizer,
             num_samples=1,
         )
 
@@ -38,8 +38,10 @@ class TestCreateLaggedDataAutoregression:
         n = 12
         values = np.stack([np.arange(n), np.arange(n) * 10], axis=1)
         target = TimeSeries.from_values(values, columns=["a", "b"])
-        config = ForecastConfig(lags={"a": [-3, -1], "b": [-2]}, output_chunk_length=2)
-        config.fit(series=target)
+        tabularizer = Tabularizer(
+            lags={"a": [-3, -1], "b": [-2]}, output_chunk_length=2
+        )
+        tabularizer.fit(series=target)
 
         actual = _create_lagged_data_autoregression(
             series=[target],
@@ -47,7 +49,7 @@ class TestCreateLaggedDataAutoregression:
             last_step_shift=0,
             series_matrix=values.reshape(1, n, 2),
             covariate_matrices={},
-            config=config,
+            tabularizer=tabularizer,
             num_samples=1,
         )
 
@@ -68,10 +70,10 @@ class TestCreateLaggedDataAutoregression:
             columns=["a", "b"],
             static_covariates=pd.DataFrame({"state": [0, 1]}, index=["a", "b"]),
         )
-        config = ForecastConfig(
+        tabularizer = Tabularizer(
             lags=3, output_chunk_length=2, use_static_covariates=True
         )
-        config.fit(series=target)
+        tabularizer.fit(series=target)
 
         actual = _create_lagged_data_autoregression(
             series=[target],
@@ -79,7 +81,7 @@ class TestCreateLaggedDataAutoregression:
             last_step_shift=0,
             series_matrix=target.values(copy=False).reshape(1, len(target), -1),
             covariate_matrices={},
-            config=config,
+            tabularizer=tabularizer,
             num_samples=1,
         )
 

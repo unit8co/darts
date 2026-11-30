@@ -25,7 +25,7 @@ from darts.ad.utils import (
 from darts.logging import get_logger, raise_log
 from darts.metrics.utils import METRIC_TYPE
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization import ForecastConfig
+from darts.utils.data.tabularization import Tabularizer
 from darts.utils.ts_utils import series2seq
 from darts.utils.utils import _build_tqdm_iterator, _parallel_apply
 
@@ -859,7 +859,7 @@ class WindowedAnomalyScorer(FittableAnomalyScorer):
             For `component_wise=False`, an array of shape (time - (window - 1), window * components).
         """
         # n series * (time, components, sample) -> (time - (window - 1), window * components)
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=[i for i in range(-self.window, 0)],
             use_static_covariates=False,
         )

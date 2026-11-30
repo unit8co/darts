@@ -22,7 +22,7 @@ from darts.models.forecasting.pl_forecasting_module import PLForecastingModule
 from darts.models.forecasting.torch_forecasting_model import TorchForecastingModel
 from darts.typing import TimeSeriesLike
 from darts.utils.data import TorchInferenceBatch
-from darts.utils.data.tabularization import ForecastConfig
+from darts.utils.data.tabularization import Tabularizer
 from darts.utils.data.torch_datasets.utils import TorchInferenceSample
 from darts.utils.historical_forecasts.optimized_historical_forecasts_torch import (
     _create_dataset_bounds,
@@ -132,7 +132,7 @@ class TorchShapAdapter(ShapAdapter):
                 self.model.output_chunk_shift + self.model.output_chunk_length,
             )
         ]
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=lags_past,
             lags_past_covariates=(
                 lags_past if self.background_past_covariates is not None else None

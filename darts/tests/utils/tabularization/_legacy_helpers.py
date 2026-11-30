@@ -2,12 +2,12 @@
 
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization import ForecastConfig
+from darts.utils.data.tabularization import Tabularizer
 from darts.utils.data.tabularization.tabularization import _get_feature_times
 
 
 def _unshift_future_lags(lags_future_covariates, output_chunk_shift):
-    """Undo the `output_chunk_shift` that `ForecastConfig` applies to the future lags."""
+    """Undo the `output_chunk_shift` that `Tabularizer` applies to the future lags."""
     if not output_chunk_shift or lags_future_covariates is None:
         return lags_future_covariates
 
@@ -37,7 +37,7 @@ def _config(
     multi_models=True,
     uses_static_covariates: bool = False,
 ):
-    return ForecastConfig(
+    return Tabularizer(
         lags=lags,
         lags_past_covariates=lags_past_covariates,
         lags_future_covariates=_unshift_future_lags(

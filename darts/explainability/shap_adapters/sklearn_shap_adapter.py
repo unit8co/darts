@@ -157,12 +157,14 @@ class SKLearnShapAdapter(ShapAdapter):
     ) -> tuple[np.ndarray, pd.Index]:
         # use the fitted model's config as is: re-resolving it against the input series
         # would change the model's state
-        config = self.model.config
-        data = config.create_lagged_data(
+        tabularizer = self.model.tabularizer
+        data = tabularizer.create_lagged_data(
             series=series,
-            past_covariates=(past_covariates if config.has_lags(PAST_COV) else None),
+            past_covariates=(
+                past_covariates if tabularizer.has_lags(PAST_COV) else None
+            ),
             future_covariates=(
-                future_covariates if config.has_lags(FUTURE_COV) else None
+                future_covariates if tabularizer.has_lags(FUTURE_COV) else None
             ),
             check_inputs=True,
             is_training=False,

@@ -4,11 +4,11 @@ import pytest
 
 from darts import TimeSeries
 from darts.tests.parametrize_helpers import param_product
-from darts.utils.data.tabularization.forecast_config import ForecastConfig
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
     LastStepOutputStrategy,
 )
+from darts.utils.data.tabularization.tabularizer import Tabularizer
 
 
 def _ts(components: str) -> TimeSeries:
@@ -41,7 +41,7 @@ class TestForecastConfig:
         ],
     )
     def test_strategy_selection(self, multi_models, output_chunk_length, expected):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2,
             output_chunk_length=output_chunk_length,
             multi_models=multi_models,
@@ -50,7 +50,7 @@ class TestForecastConfig:
         assert isinstance(config.strategy, expected)
 
     def test_output_chunk_shift_is_applied_exactly_once(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2,
             lags_future_covariates=[0, 1],
             output_chunk_shift=2,
@@ -75,7 +75,7 @@ class TestForecastConfig:
     def test_derived_properties(
         self, multi_models, expected_strategy, expected_pred_dim, expected_offset
     ):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2,
             output_chunk_length=4,
             output_chunk_shift=1,
@@ -97,7 +97,7 @@ class TestForecastConfig:
         if not target and not past and not future:
             return
 
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2 if target else None,
             lags_past_covariates=2 if past else None,
             lags_future_covariates=(0, 2) if future else None,
@@ -109,14 +109,14 @@ class TestForecastConfig:
 
     def test_at_least_one_lags_argument(self):
         with pytest.raises(ValueError) as exc:
-            ForecastConfig()
+            Tabularizer()
 
         assert str(exc.value) == (
             "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` must be not None."
         )
 
     def test_unknown_lags_kind(self):
-        config = ForecastConfig(lags=2)
+        config = Tabularizer(lags=2)
 
         with pytest.raises(ValueError) as exc:
             config.lags_for("unknown")
@@ -124,7 +124,7 @@ class TestForecastConfig:
         assert str(exc.value) == "Unknown lags kind: 'unknown'."
 
     def test_builds_all_variates(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags={"a": [-1], "default_lags": 2},
             lags_past_covariates=2,
             lags_future_covariates=(1, 1),
@@ -150,7 +150,7 @@ class TestForecastConfig:
         assert config.output_chunk_shift == 2
 
     def test_fit_happens_in_place(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags={"a": [-2, -1], "b": [-3]},
             lags_future_covariates={"f": [0, 1], "default_lags": [2]},
             output_chunk_length=4,
@@ -189,7 +189,7 @@ class TestForecastConfig:
         ],
     )
     def test_shared_lags(self, lags, expected):
-        config = ForecastConfig(lags=lags)
+        config = Tabularizer(lags=lags)
         _fit(config, ["a", "b"])
 
         assert config.fitted_component_lags("target") == {
@@ -202,7 +202,7 @@ class TestForecastConfig:
         assert config.extreme_lags("target") == expected
 
     def test_component_lags_are_ordered_like_the_series(self):
-        config = ForecastConfig(lags={"b": [-1], "a": [-3, -2]})
+        config = Tabularizer(lags={"b": [-1], "a": [-3, -2]})
         _fit(config, ["a", "b"])
 
         target_lags = config.fitted_component_lags("target")
@@ -211,7 +211,7 @@ class TestForecastConfig:
         assert config.extreme_lags("target") == (-3, -1)
 
     def test_default_lags_fill_the_missing_components(self):
-        config = ForecastConfig(lags={"a": [-1], "default_lags": [-4, -3]})
+        config = Tabularizer(lags={"a": [-1], "default_lags": [-4, -3]})
         _fit(config, ["a", "b", "c"])
 
         assert config.fitted_component_lags("target") == {
@@ -222,7 +222,7 @@ class TestForecastConfig:
         assert config.extreme_lags("target") == (-4, -1)
 
     def test_extreme_lags_keep_the_unused_default(self):
-        config = ForecastConfig(lags={"a": [-1], "b": [-2], "default_lags": [-5]})
+        config = Tabularizer(lags={"a": [-1], "b": [-2], "default_lags": [-5]})
         target_lags = config.lags_for("target")
 
         # the extremes include the default, even if no component uses it
@@ -240,7 +240,7 @@ class TestForecastConfig:
         assert target_lags.fitted_extreme_lags == (-2, -1)
 
     def test_unknown_component(self):
-        config = ForecastConfig(lags={"unknown": [-1]})
+        config = Tabularizer(lags={"unknown": [-1]})
 
         with pytest.raises(ValueError) as exc:
             _fit(config, ["a"])
@@ -251,7 +251,7 @@ class TestForecastConfig:
         )
 
     def test_missing_component_without_default(self):
-        config = ForecastConfig(lags={"a": [-1]})
+        config = Tabularizer(lags={"a": [-1]})
 
         with pytest.raises(ValueError) as exc:
             _fit(config, ["a", "b"])
@@ -263,7 +263,7 @@ class TestForecastConfig:
         )
 
     def test_invalid_lags_with_series(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags={"unknown": [-1]},
             lags_past_covariates={"p1": [-1]},
         )
@@ -281,7 +281,7 @@ class TestForecastConfig:
         assert "`lags_past_covariates` dictionary is missing the lags" in message
 
     def test_output_chunk_shift_only_applies_to_future_covariates(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2,
             lags_past_covariates=[-2, -1],
             lags_future_covariates={"f1": [0], "f2": [-1], "default_lags": [1]},
@@ -306,7 +306,7 @@ class TestForecastConfig:
         assert config.extreme_lags("future") == (1, 3)
 
     def test_output_chunk_shift_with_shared_future_lags(self):
-        config = ForecastConfig(
+        config = Tabularizer(
             lags=2,
             lags_future_covariates=[0, 1],
             output_chunk_shift=2,
@@ -321,7 +321,7 @@ class TestForecastConfig:
 
     def test_fit_is_idempotent_and_does_not_mutate_user_inputs(self):
         value = {"a": [-1], "default_lags": [-2]}
-        config = ForecastConfig(lags=value)
+        config = Tabularizer(lags=value)
 
         _fit(config, ["a", "b"])
         first = config.fitted_component_lags("target")
@@ -334,7 +334,7 @@ class TestForecastConfig:
         assert value == {"a": [-1], "default_lags": [-2]}
 
     def test_fitted_per_component_requires_resolution(self):
-        config = ForecastConfig(lags=2)
+        config = Tabularizer(lags=2)
 
         with pytest.raises(ValueError) as exc:
             config.fitted_component_lags("target")

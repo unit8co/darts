@@ -36,12 +36,12 @@ from darts.utils.ts_utils import series2seq
 from darts.utils.utils import n_steps_between
 
 if TYPE_CHECKING:
-    from darts.utils.data.tabularization.forecast_config import ForecastConfig
+    from darts.utils.data.tabularization.tabularizer import Tabularizer
 
 
 @overload
 def create_lagged_data(
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -59,7 +59,7 @@ def create_lagged_data(
 
 @overload
 def create_lagged_data(
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -77,7 +77,7 @@ def create_lagged_data(
 
 @overload
 def create_lagged_data(
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -94,7 +94,7 @@ def create_lagged_data(
 
 
 def create_lagged_data(
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
@@ -114,9 +114,9 @@ def create_lagged_data(
     already-trained model when `is_training = False`. In both cases, a list of time indices corresponding to
     each generated observation is also returned.
 
-    The lags, `output_chunk_length`, `output_chunk_shift` and `multi_models` are taken from a `config`, a
-    :class:`~darts.utils.data.tabularization.ForecastConfig` built with the same arguments as `SKLearnModel`.
-    `config` must be fit before calling this function.
+    The lags, `output_chunk_length`, `output_chunk_shift` and `multi_models` are taken from a `tabularizer`, a
+    :class:`~darts.utils.data.tabularization.Tabularizer` built with the same arguments as `SKLearnModel`.
+    `tabularizer` must be fit before calling this function.
 
     Notes
     -----
@@ -144,7 +144,7 @@ def create_lagged_data(
     With `is_training=True`, returns a :class:`~darts.utils.data.tabularization.LaggedTrainingData` instance.
     The feature matrix ``X`` has shape `(n_observations, n_lagged_features, n_samples)`, where `n_observations` equals
     either the number of time points shared between all specified series, or `max_samples_per_ts`, whichever is
-    smallest. The shape of `y` is: `(n_observations, output_chunk_length, n_samples)`, if `config` uses
+    smallest. The shape of `y` is: `(n_observations, output_chunk_length, n_samples)`, if `tabularizer` uses
     `multi_models = True`, otherwise: `(n_observations, 1, n_samples)`.
 
     With `is_training=False`, returns a :class:`~darts.utils.data.tabularization.LaggedTrainingData`. This is similar
@@ -176,7 +176,7 @@ def create_lagged_data(
         lag_+0_comp_1_target | lag_+0_comp_2_target | ... | lag_+3_comp_1_target | lag_+3_comp_2_target
     ..
 
-    The target and past covariates lags of `config` must contain only values less than or equal to -1. In other
+    The target and past covariates lags of `tabularizer` must contain only values less than or equal to -1. In other
     words, one cannot use the value of either of these series at time `t` to predict the value of the target series
     at the same time `t`; this is because the values of `series` and `past_covariates` at time `t` aren't
     available at prediction time, by definition. Conversely, since the values of `future_covariates` are known into
@@ -199,7 +199,7 @@ def create_lagged_data(
     between the maximum and minimum lags as 'windows', before actually extracting the specific requested lag values.
 
     In order for the lagged features of a series to be added to `X`, *both* that series and the corresponding lags
-    in `config` must be specified; if a series is specified without the corresponding lags, that series will be
+    in `tabularizer` must be specified; if a series is specified without the corresponding lags, that series will be
     ignored and not added to `X`. `X` and `y` arrays are constructed independently over the samples dimension
     (i.e. the third axis) of each series.
 
@@ -221,13 +221,13 @@ def create_lagged_data(
 
     Parameters
     ----------
-    config
-        A fitted :class:`~darts.utils.data.tabularization.ForecastConfig` that defines the lags of the target series,
+    tabularizer
+        A fitted :class:`~darts.utils.data.tabularization.Tabularizer` that defines the lags of the target series,
         past covariates and future covariates, `output_chunk_length`, `output_chunk_shift` and `multi_models`.
         Lags passed as a dictionary are specific to each component of the corresponding series.
     series
-        The target series for the `SKLearnModel` to predict. Must be specified if `is_training = True`, or if `config`
-        defines target lags. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
+        The target series for the `SKLearnModel` to predict. Must be specified if `is_training = True`, or if
+        `tabularizer` defines target lags. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
     past_covariates
         Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike `series`,
         `past_covariates` are *not* to be predicted by the `SKLearnModel`. Can be specified as either a `TimeSeries` or
@@ -239,8 +239,8 @@ def create_lagged_data(
         Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel` (i.e.
         `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
         `is_training = False`). If `is_training = True`, `series` must be specified, the output chunk settings of
-        `config` are used to build the labels, and a label array `y` is returned. Conversely, if `is_training = False`,
-        the returned `y` value is `None`.
+        `tabularizer` are used to build the labels, and a label array `y` is returned. Conversely, if
+        `is_training = False`, the returned `y` value is `None`.
     max_samples_per_ts
         Optionally, the maximum number of samples to be drawn for training/validation; only the most recent samples are
         kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time, especially in cases
@@ -253,7 +253,7 @@ def create_lagged_data(
         series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method will always be
         used, even when all provided series are of the same frequency. In general, setting to `True` results in faster
         tabularization at the potential cost of higher memory usage. See Notes for further details.
-        `use_moving_windows = False` is not supported when `config` has component-specific lags.
+        `use_moving_windows = False` is not supported when `tabularizer` has component-specific lags.
     concatenate
         Optionally, specifies that the feature and label arrays inside the returned
         :class:`~darts.utils.data.tabularization.LaggedData` should be concatenated along the sample axis instead of
@@ -275,31 +275,29 @@ def create_lagged_data(
         be used with caution as it might introduce bias in the forecasts.
     show_warnings
         Whether to show warnings.
-    copy_config
-        Whether to fit a copy of the `config` or only use the fitted `config`.
 
     Returns
     -------
     LaggedTrainingData
         Container with feature matrix ``X``, labels ``y`` (``None`` when ``is_training=False``), observation
-        times, optional ``sample_weights``, and feature/label names when ``config`` is fitted. Static covariate
-        columns are included in ``X`` when ``config.use_static_covariates=True`` and the target series carry static
+        times, optional ``sample_weights``, and feature/label names when ``tabularizer`` is fitted. Static covariate
+        columns are included in ``X`` when ``tabularizer.use_static_covariates=True`` and the target series carry static
         covariates.
 
     Raises
     ------
     ValueError
-        If ``config`` has not been fitted.
+        If ``tabularizer`` has not been fitted.
     ValueError
-        If the specified time series do not share any times for which features (and labels if `is_training = True`) can
-        be constructed.
+        If the specified time series do not share any times for which features (and labels if `is_training = True`)
+        can be constructed.
     ValueError
-        If the component-specific lags of `config` do not match the components of the corresponding series.
+        If the component-specific lags of `tabularizer` do not match the components of the corresponding series.
     ValueError
         If any of the series are too short to create features and/or labels for the requested lags and
         `output_chunk_length` values.
     ValueError
-        If `series` is *not* specified when `is_training = True`, or when `config` defines target lags.
+        If `series` is *not* specified when `is_training = True`, or when `tabularizer` defines target lags.
     ValueError
         If the provided series do not share the same type of `time_index` (e.g. `series` uses a
         pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
@@ -308,8 +306,8 @@ def create_lagged_data(
     ----------
     .. [1] https://otexts.com/fpp2/AR.html#AR
     """
-    if not config.is_fitted:
-        raise_log(ValueError("`ForecastConfig` must be fitted before tabularization."))
+    if not tabularizer.is_fitted:
+        raise_log(ValueError("`Tabularizer` must be fitted before tabularization."))
 
     if series is None:
         raise_log(ValueError(f"`{SERIES_KIND_KEYS[TARGET]}` must be provided."))
@@ -336,12 +334,12 @@ def create_lagged_data(
     sample_weight = _process_sample_weight(sample_weight, series)
 
     lags_passed_as_dict = any(
-        config.is_component_specific(kind) for kind in lag_kinds()
+        tabularizer.is_component_specific(kind) for kind in lag_kinds()
     )
     if (not use_moving_windows) and lags_passed_as_dict:
         received = []
         for kind in lag_kinds():
-            lags_i = config.lags_for(kind)
+            lags_i = tabularizer.lags_for(kind)
             if lags_i is None:
                 received.append(None)
             elif lags_i.is_component_specific:
@@ -366,7 +364,7 @@ def create_lagged_data(
     }
 
     # lags are identical for multiple series: pre-compute lagged features and reordered lagged features
-    lags_extract, lags_order = _get_lagged_indices(config)
+    lags_extract, lags_order = _get_lagged_indices(tabularizer)
 
     X, y, times, sample_weights = [], [], [], []
     for i in range(max(seq_ts_lens)):
@@ -410,7 +408,7 @@ def create_lagged_data(
                 past_covariates=past_i,
                 future_covariates=future_i,
                 sample_weight=sample_weight_i,
-                config=config,
+                tabularizer=tabularizer,
                 lags_extract=lags_extract,
                 lags_order=lags_order,
                 max_samples_per_ts=max_samples_per_ts,
@@ -425,7 +423,7 @@ def create_lagged_data(
                 past_covariates=past_i,
                 future_covariates=future_i,
                 sample_weight=sample_weight_i,
-                config=config,
+                tabularizer=tabularizer,
                 max_samples_per_ts=max_samples_per_ts,
                 check_inputs=check_inputs,
                 is_training=is_training,
@@ -435,7 +433,7 @@ def create_lagged_data(
         X_i = _add_static_covariates_to_lagged_data(
             features=X_i,
             series=target_i,
-            config=config,
+            tabularizer=tabularizer,
         )
         X.append(X_i)
         y.append(y_i)
@@ -446,8 +444,8 @@ def create_lagged_data(
     if concatenate:
         X = np.concatenate(X, axis=0)
 
-    feature_names = list(config.feature_names)
-    label_names = list(config.label_names)
+    feature_names = list(tabularizer.feature_names)
+    label_names = list(tabularizer.label_names)
 
     if not is_training:
         return LaggedInferenceData(
@@ -478,12 +476,12 @@ def create_lagged_data(
 def _add_static_covariates_to_lagged_data(
     features: np.ndarray | list[np.ndarray],
     series: TimeSeriesLike,
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
 ) -> np.ndarray | list[np.ndarray]:
     """
     Add static covariates to the features' table for SKLearnModels.
-    Only effective with `config.use_static_covariates == True` and if the series at config fitting time
-    had static covariates `config.static_covariates_shape is not None`.
+    Only effective with `tabularizer.use_static_covariates == True` and if the series at tabularizer fitting time
+    had static covariates `tabularizer.static_covariates_shape is not None`.
     Series used in `fit()` and `predict()` must have static covariates with identical dimensionality.
 
     The static covariates are added to the right of the lagged features following the convention:
@@ -503,8 +501,8 @@ def _add_static_covariates_to_lagged_data(
         each feature matrix in this `Sequence`.
     series
         The target series from which to read the static covariates.
-    config
-        A fitted `ForecastConfig`.
+    tabularizer
+        A fitted `Tabularizer`.
 
     Returns
     -------
@@ -514,7 +512,7 @@ def _add_static_covariates_to_lagged_data(
         a `np.array` is returned.
     """
     # last_shape = None: either `use_static_covariates=False` or the series at fitting time had no static covariates
-    last_shape = config.static_covariates_shape
+    last_shape = tabularizer.static_covariates_shape
     if last_shape is None:
         return features
 
@@ -560,7 +558,7 @@ def _add_static_covariates_to_lagged_data(
     return features
 
 
-def _get_lagged_indices(config: ForecastConfig):
+def _get_lagged_indices(tabularizer: Tabularizer):
     """Computes and returns:
 
     - the lagged feature indices for extraction from windows
@@ -571,7 +569,7 @@ def _get_lagged_indices(config: ForecastConfig):
     lags_extract = []
     lags_order = []
     for kind in lag_kinds():
-        lags_i = config.lags_for(kind)
+        lags_i = tabularizer.lags_for(kind)
         if lags_i is None:
             lags_extract.append(None)
             lags_order.append(None)
@@ -603,7 +601,7 @@ def _create_lagged_data_by_moving_window(
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     lags_extract: list[np.ndarray | None],
     lags_order: list[np.ndarray | None],
     max_samples_per_ts: int | None,
@@ -627,12 +625,12 @@ def _create_lagged_data_by_moving_window(
 
     Assumes that all the lags are sorted in ascending order.
     """
-    output_chunk_length = config.output_chunk_length
-    output_chunk_shift = config.output_chunk_shift
-    multi_models = config.multi_models
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
+    multi_models = tabularizer.multi_models
 
     feature_times, min_lags, max_lags = _get_feature_times(
-        config,
+        tabularizer,
         series=series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
@@ -823,7 +821,7 @@ def _create_lagged_data_by_intersecting_times(
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     max_samples_per_ts: int | None,
     check_inputs: bool,
     is_training: bool,
@@ -844,12 +842,12 @@ def _create_lagged_data_by_intersecting_times(
     `output_chunk_length` (if constructing `y`). This approach is used if we *cannot* assume that the
     specified series are of the same frequency.
     """
-    output_chunk_length = config.output_chunk_length
-    output_chunk_shift = config.output_chunk_shift
-    multi_models = config.multi_models
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
+    multi_models = tabularizer.multi_models
 
     feature_times, min_lags, _ = _get_feature_times(
-        config,
+        tabularizer,
         series=series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
@@ -893,7 +891,7 @@ def _create_lagged_data_by_intersecting_times(
     ):
         kind: LagsKind
         lags_i = None
-        lags_object = config.lags_for(kind)
+        lags_object = tabularizer.lags_for(kind)
         if lags_object is not None:
             lags_i = lags_object.shared
             if lags_i is None:  # pragma: no cover
@@ -980,17 +978,17 @@ def _create_lagged_data_autoregression(
     last_step_shift: int,
     series_matrix: np.ndarray,
     covariate_matrices: dict[str, np.ndarray],
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     num_samples: int,
 ) -> np.ndarray:
     """Extract lagged data from target, past covariates and future covariates for auto-regression
     with SKLearnModels.
     """
     series_length = len(series)
-    shift = config.strategy.feature_lag_offset
+    shift = tabularizer.strategy.feature_lag_offset
     X = []
     for series_type in lag_kinds():
-        lags = config.lags_for(series_type)
+        lags = tabularizer.lags_for(series_type)
         if lags is None:
             continue
 
@@ -1020,7 +1018,10 @@ def _create_lagged_data_autoregression(
     # concatenate retrieved lags
     X = np.concatenate(X, axis=1)
 
-    if not config.use_static_covariates or config.static_covariates_shape is None:
+    if (
+        not tabularizer.use_static_covariates
+        or tabularizer.static_covariates_shape is None
+    ):
         return X
 
     # Need to split up `X` into three equally-sized sub-blocks
@@ -1031,7 +1032,7 @@ def _create_lagged_data_autoregression(
     X = _add_static_covariates_to_lagged_data(
         features=X,
         series=series,
-        config=config,
+        tabularizer=tabularizer,
     )
     return np.concatenate(X, axis=0)
 
@@ -1074,7 +1075,7 @@ MaxLags = tuple[int | None, int | None, int | None]
 
 
 def _get_feature_times(
-    config: ForecastConfig,
+    tabularizer: Tabularizer,
     series: TimeSeries,
     past_covariates: TimeSeries | None = None,
     future_covariates: TimeSeries | None = None,
@@ -1161,8 +1162,8 @@ def _get_feature_times(
 
     Parameters
     ----------
-    config
-        The resolved forecast config with the lags, output chunk length and output chunk shift.
+    tabularizer
+        The resolved forecast tabularizer with the lags, output chunk length and output chunk shift.
     series
         Optionally, the series for the `SKLearnModel` to predict.
     past_covariates
@@ -1212,15 +1213,15 @@ def _get_feature_times(
         a `SKLearnModel` without using autoregressive features.
 
     """
-    output_chunk_length = config.output_chunk_length
-    output_chunk_shift = config.output_chunk_shift
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
     feature_times, min_lags, max_lags = [], [], []
     for kind, series_i in zip(
         lag_kinds(),
         [series, past_covariates, future_covariates],
     ):
         kind: LagsKind
-        lags_i = config.lags_for(kind)
+        lags_i = tabularizer.lags_for(kind)
         if series_i is not None:
             _check_series_length(
                 series=series_i,

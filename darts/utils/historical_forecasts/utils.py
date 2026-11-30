@@ -915,7 +915,7 @@ def _get_maximum_historical_forecastable_time_index(
     if _is_sklearn_like(model):
         # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
         # might look further into the past
-        extra_lookback = model.config.strategy.feature_lag_offset
+        extra_lookback = model.tabularizer.strategy.feature_lag_offset
     else:
         extra_lookback = 0
 
@@ -1261,7 +1261,7 @@ def _get_historical_forecast_boundaries(
     if _is_sklearn_like(model):
         # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
         # might look further into the past
-        shift_start = model.config.strategy.feature_lag_offset
+        shift_start = model.tabularizer.strategy.feature_lag_offset
     else:
         shift_start = 0
 
@@ -1284,7 +1284,7 @@ def _get_historical_forecast_boundaries(
 
     # target lag has a gap between the max lag and the present;
     if _is_sklearn_like(model):
-        target_lags = model.config.extreme_lags(TARGET)
+        target_lags = model.tabularizer.extreme_lags(TARGET)
     else:
         target_lags = None
 

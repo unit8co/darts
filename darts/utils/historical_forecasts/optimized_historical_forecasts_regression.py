@@ -68,10 +68,10 @@ def _optimized_historical_forecasts_regression(
     multi_models = model.multi_models
     output_chunk_length = model.output_chunk_length
     output_chunk_shift = model.output_chunk_shift
-    config = model.config
+    tabularizer = model.tabularizer
 
     # get target lags and X positions for auto-regression
-    target_lags_obj = config.lags_for(TARGET)
+    target_lags_obj = tabularizer.lags_for(TARGET)
     if target_lags_obj is not None:
         min_lag, max_lag = target_lags_obj.extreme_lags
         target_lags = list(target_lags_obj.fitted_component_lags.values())
@@ -165,7 +165,7 @@ def _optimized_historical_forecasts_regression(
 
         # extract lagged features;
         # X shape: (n_forecasts, n_lagged_features, n_samples = 1)
-        data = config.create_lagged_data(
+        data = tabularizer.create_lagged_data(
             series=series_adjusted,
             past_covariates=(
                 None

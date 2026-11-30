@@ -6,7 +6,7 @@ import pytest
 
 from darts import TimeSeries
 from darts.tests.parametrize_helpers import param_product
-from darts.utils.data.tabularization import ForecastConfig
+from darts.utils.data.tabularization import Tabularizer
 from darts.utils.data.tabularization.tabularization import (
     _add_static_covariates_to_lagged_data,
 )
@@ -26,7 +26,7 @@ class TestAddStaticToLaggedData:
     features = np.empty(shape=(len(series), 2))
 
     def _config(self, series, **kwargs):
-        return ForecastConfig(lags=1, **kwargs).fit(series)
+        return Tabularizer(lags=1, **kwargs).fit(series)
 
     @pytest.mark.parametrize(
         "config",
@@ -123,7 +123,7 @@ class TestAddStaticToLaggedData:
         target = linear_timeseries(length=10).with_static_covariates(
             pd.DataFrame({"sc": [3.0]}, index=["0"])
         )
-        config = ForecastConfig(lags=2, use_static_covariates=True)
+        config = Tabularizer(lags=2, use_static_covariates=True)
         config.fit(target)
         assert "sc_statcov_target_linear" in config.feature_names
 

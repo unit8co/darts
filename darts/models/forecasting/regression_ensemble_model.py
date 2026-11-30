@@ -219,9 +219,13 @@ class RegressionEnsembleModel(EnsembleModel):
             )
 
         # check lags of the regression model
-        config = regression_model.config
-        future_lags = config.lags_for(FUTURE_COV)
-        if future_lags is None or config.has_lags(TARGET) or config.has_lags(PAST_COV):
+        tabularizer = regression_model.tabularizer
+        future_lags = tabularizer.lags_for(FUTURE_COV)
+        if (
+            future_lags is None
+            or tabularizer.has_lags(TARGET)
+            or tabularizer.has_lags(PAST_COV)
+        ):
             raise_log(
                 ValueError(
                     f"`{LAGS_KIND_KEYS[TARGET]}` and `{LAGS_KIND_KEYS[PAST_COV]}` "

@@ -892,7 +892,7 @@ class TestShapExplainer:
 
         explanation_results = shap_explain.explain(ts)
         assert len(explanation_results.explained_forecasts[1]["price"].columns) == (
-            -(min(model.config.extreme_lags("target")))
+            -(min(model.tabularizer.extreme_lags("target")))
             + model.static_covariates.shape[1]
         )
 
@@ -905,7 +905,8 @@ class TestShapExplainer:
         for comp in self.target_ts_with_multi_component_static_covs.components:
             comps_out = explanation_results.explained_forecasts[1][comp].columns
             assert len(comps_out) == (
-                -(min(model.config.extreme_lags("target"))) * model.input_dim["target"]
+                -(min(model.tabularizer.extreme_lags("target")))
+                * model.input_dim["target"]
                 + model.input_dim["target"] * model.static_covariates.shape[1]
             )
             assert comps_out[-4:].tolist() == [
@@ -941,7 +942,7 @@ class TestShapExplainer:
         )
         # multivariate ts as short as possible
         min_ts_length = MIN_BACKGROUND_SAMPLE * np.abs(
-            min(model.config.extreme_lags("target"))
+            min(model.tabularizer.extreme_lags("target"))
         )
         ts = linear_timeseries(
             start_value=1,
@@ -997,13 +998,14 @@ class TestShapExplainer:
         values = np.random.default_rng(0).normal(size=(60, 2))
         ts = TimeSeries.from_values(values, columns=["price", "power"])
         model.fit(ts)
-        expected_lags = list(model.config.fitted_component_lags("target").items())
+        expected_lags = list(model.tabularizer.fitted_component_lags("target").items())
         expected_pred = model.predict(3, series=ts)
 
         ShapExplainer(model).explain(foreground_series=ts[["power", "price"]])
 
         assert (
-            list(model.config.fitted_component_lags("target").items()) == expected_lags
+            list(model.tabularizer.fitted_component_lags("target").items())
+            == expected_lags
         )
         assert_array_equal(model.predict(3, series=ts).values(), expected_pred.values())
 
@@ -1024,7 +1026,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in foreground_series.columns
-            for lag in range(abs(min(model.config.extreme_lags("target"))))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         with pytest.raises(ValueError, match="component parameter is required"):
@@ -1096,7 +1098,7 @@ class TestShapExplainer:
 
         expected_components = {
             f"price_target_lag-{lag + 1}"
-            for lag in range(abs(min(model.config.extreme_lags("target"))))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         assert isinstance(explanation, TimeSeries)
@@ -1361,7 +1363,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in series.columns
-            for lag in range(abs(min(model.config.extreme_lags("target"))))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         valid_horizon = 2
@@ -1472,7 +1474,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in series.columns
-            for lag in range(abs(min(model.config.extreme_lags("target"))))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         explanation = results.get_explanation(component=likelihood_components[0])
