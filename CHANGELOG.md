@@ -37,6 +37,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 - 🔴 Metric `qr()` (quantile risk) no longer raises a hard `ValueError` when the denominator is exactly zero (zero-sum target values). It now follows the `zero_division` convention of the other percentage metrics, returning `0.0` for a perfect forecast and `NaN` otherwise under `zero_division="warn"`, and raising under `zero_division="raise"`. [#3378](https://github.com/unit8co/darts/pull/3378) by [Shyam Sharma](https://github.com/shyamsharmas124-commits).
 - 🔴 `TimeSeries.slice()` is now inclusive on both ends for integer-indexed (`RangeIndex`) series, matching the same behavior as for datetime-indexed series. Previously, `end_ts` was exclusive for `RangeIndex` series. [#3382](https://github.com/unit8co/darts/pull/3382) by [Abhijeet Kumar](https://github.com/abhi478jeetur-rgb).
 - `SKlearnModel` now raises an informative exception for non-unique `lags`. [#3420](https://github.com/unit8co/darts/pull/3402) by [Aryan R. Ganjoo](https://github.com/AryanRG).
+- Added a notebook showing how to use `WindowTransformer` in a forecasting pipeline. [#1389](https://github.com/unit8co/darts/issues/1389)
 
 **Fixed**
 
