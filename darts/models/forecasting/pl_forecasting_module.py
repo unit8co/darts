@@ -15,6 +15,7 @@ import pytorch_lightning as pl
 import torch
 import torch.nn as nn
 import torchmetrics
+from pytorch_lightning.loggers import TensorBoardLogger
 
 from darts.logging import raise_log
 from darts.models.components.layer_norm_variants import RINorm
@@ -283,6 +284,21 @@ class PLForecastingModule(pl.LightningModule, ABC):
         if self.val_criterion_reduction is not None:
             self.val_criterion.reduction = self.val_criterion_reduction
             self.val_criterion_reduction = None
+
+        tensorboard_loggers = [
+            logger for logger in self.loggers if isinstance(logger, TensorBoardLogger)
+        ]
+        if tensorboard_loggers:
+            validation_metrics = self.trainer.callback_metrics
+            if "val_loss" in validation_metrics:
+                # Keep the HParams snapshot separate from the per-epoch curves.
+                hparams_metrics = {
+                    f"hp/{name}": validation_metrics[name].item()
+                    for name in ("val_loss", *self.val_metrics.keys())
+                    if name in validation_metrics
+                }
+                for logger in tensorboard_loggers:
+                    logger.log_hyperparams(self.hparams_initial, hparams_metrics)
 
     def on_train_epoch_end(self):
         self._compute_metrics(self.train_metrics)

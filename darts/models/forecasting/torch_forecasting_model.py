@@ -181,7 +181,9 @@ class TorchForecastingModel(GlobalForecastingModel, ABC):
             Default: current working directory.
         log_tensorboard
             If set, use Tensorboard to log the different parameters. The logs will be located in:
-            ``"{work_dir}/darts_logs/{model_name}/logs/"``. Default: ``False``.
+            ``"{work_dir}/darts_logs/{model_name}/logs/"``. The HParams dashboard includes the loss and any
+            user-defined metrics from the last validation epoch, when validation results are available.
+            Default: ``False``.
         nr_epochs_val_period
             Number of epochs to wait before evaluating the validation loss (if a validation
             ``TimeSeries`` is passed to the :func:`fit()` method). Default: ``1``.
@@ -317,7 +319,9 @@ class TorchForecastingModel(GlobalForecastingModel, ABC):
         # save tensorboard under 'darts_logs/model_name/logs/'
         log_folder = _get_logs_folder(self.work_dir, self.model_name)
         model_logger = (
-            pl_loggers.TensorBoardLogger(save_dir=log_folder, name="", version="logs")
+            pl_loggers.TensorBoardLogger(
+                save_dir=log_folder, name="", version="logs", default_hp_metric=False
+            )
             if log_tensorboard
             else False
         )
