@@ -113,11 +113,11 @@ class ForecastConfig:
 
         Examples
         --------
-        >>> from darts.utils.data.tabularization import ForecastConfig, create_lagged_training_data
+        >>> from darts.utils.data.tabularization import ForecastConfig, create_lagged_data
         >>> from darts.utils.timeseries_generation import linear_timeseries
         >>> series = linear_timeseries(length=10)
         >>> config = ForecastConfig(lags=[-2, -1], output_chunk_length=2)
-        >>> data = create_lagged_training_data(config, series)
+        >>> data = create_lagged_data(config, series, is_training=True)
         >>> data.X.shape, data.y.shape
         ((7, 2, 1), (7, 2, 1))
         """

@@ -11,17 +11,54 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+ArrayOrArraySequence = np.ndarray | Sequence[np.ndarray]
+
 
 @dataclass
-class LaggedData:
-    """Tabularized features, labels and their metadata.
+class LaggedTrainingData:
+    """Tabularized data for training.
 
-      ``X`` is the feature matrix (or a sequence of them when ``concatenate=False``), including
-    static covariate columns when the :class:`~darts.utils.data.tabularization.ForecastConfig`
-      has ``use_static_covariates=True``. ``y`` is ``None`` for prediction data.
+    Attributes
+    ----------
+    X
+        The feature array (or sequence of arrays for multi-series with ``concatenate=False``).
+    y
+        The label array (or sequence of arrays for multi-series with ``concatenate=False``).
+    times
+        The forecast start times for each sample / row of ``X`` and ``y``.
+    feature_names
+        The feature names in ``X``.
+    label_names
+        The label names in ``y``.
+    sample_weights
+        Optional, some sample weights.
     """
 
-    X: np.ndarray | Sequence[np.ndarray]
-    y: np.ndarray | Sequence[np.ndarray] | None
+    X: ArrayOrArraySequence
+    y: ArrayOrArraySequence
     times: Sequence[pd.Index]
-    sample_weights: np.ndarray | Sequence[np.ndarray] | None = None
+    feature_names: Sequence[str]
+    label_names: Sequence[str]
+    sample_weights: ArrayOrArraySequence | None = None
+
+
+@dataclass
+class LaggedInferenceData:
+    """Tabularized data for inference.
+
+    Attributes
+    ----------
+    X
+        The feature array (or sequence of arrays for multi-series with ``concatenate=False``).
+    times
+        The forecast start times for each sample / row of ``X``.
+    feature_names
+        The feature names in ``X``.
+    label_names
+        The label names in ``y``.
+    """
+
+    X: ArrayOrArraySequence
+    times: Sequence[pd.Index]
+    feature_names: Sequence[str]
+    label_names: Sequence[str]

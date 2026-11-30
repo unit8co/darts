@@ -1101,6 +1101,7 @@ class TestCreateLaggedPredictionData:
             # Test invalid `lags_past_covariates` values:
             with pytest.raises(ValueError) as err:
                 create_lagged_prediction_data(
+                    target_series=series,
                     past_covariates=series,
                     lags_past_covariates=[0],
                     uses_static_covariates=False,
@@ -1171,14 +1172,3 @@ class TestCreateLaggedPredictionData:
                     "`series` was specified without accompanying "
                     "`lags` and, thus, will be ignored."
                 )
-
-            # Target lags without a target series cannot be resolved.
-            with pytest.raises(ValueError) as err:
-                create_lagged_prediction_data(
-                    lags=lags,
-                    past_covariates=series,
-                    lags_past_covariates=lags,
-                    uses_static_covariates=False,
-                    use_moving_windows=use_moving_windows,
-                )
-            assert str(err.value) == "`series` must be provided."

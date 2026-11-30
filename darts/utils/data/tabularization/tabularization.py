@@ -9,6 +9,7 @@ import copy
 import warnings
 from collections.abc import Sequence
 from functools import reduce
+from typing import Literal, overload
 
 import numpy as np
 import pandas as pd
@@ -17,7 +18,7 @@ from numpy.lib.stride_tricks import as_strided
 from darts import TimeSeries
 from darts.logging import raise_log
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
-from darts.utils.data.tabularization.data import LaggedData
+from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
 from darts.utils.data.tabularization.forecast_config import ForecastConfig
 from darts.utils.data.tabularization.lags import Lags
 from darts.utils.data.tabularization.utils import (
@@ -35,6 +36,44 @@ from darts.utils.ts_utils import series2seq
 from darts.utils.utils import n_steps_between
 
 
+@overload
+def create_lagged_data(
+    config: ForecastConfig,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    is_training: Literal[True] = True,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+    copy_config: bool = True,
+) -> LaggedTrainingData: ...
+
+
+@overload
+def create_lagged_data(
+    config: ForecastConfig,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    is_training: Literal[False] = False,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+    copy_config: bool = True,
+) -> LaggedInferenceData: ...
+
+
 def create_lagged_data(
     config: ForecastConfig,
     series: TimeSeriesLike,
@@ -50,7 +89,7 @@ def create_lagged_data(
     stride: int = 1,
     show_warnings: bool = True,
     copy_config: bool = True,
-) -> LaggedData:
+) -> LaggedTrainingData | LaggedInferenceData:
     r"""
     Creates the features `X` and labels array `y` to train a lagged-variables `SKLearnModel` when
     `is_training = True`; alternatively, creates the features `X` to produce a series of prediction from an
@@ -77,7 +116,7 @@ def create_lagged_data(
 
     The `X` array is constructed from the lagged values of up to three separate timeseries:
 
-    1. The `series`, which contains the values we're trying to predict. An `SKLearnModel` that
+    1. The `series`, which contains the target values we're trying to predict. An `SKLearnModel` that
        uses previous values of the target its predicting is referred to as *autoregressive*; please refer to
        [1]_ for further details about autoregressive timeseries models.
     2. The past covariates series, which contains values that are *not* known into the future. Unlike
@@ -85,14 +124,14 @@ def create_lagged_data(
     3. The future covariates (AKA 'exogenous' covariates) series, which contains values that are known
        into the future, even beyond the data in `series` and `past_covariates`.
 
-    See [2]_ for a more detailed discussion about target, past, and future covariates. Conversely, `y` is
-    comprised only of the lagged values of `series`.
+    With `is_training=True`, returns a :class:`~darts.utils.data.tabularization.LaggedTrainingData` instance.
+    The feature matrix ``X`` has shape `(n_observations, n_lagged_features, n_samples)`, where `n_observations` equals
+    either the number of time points shared between all specified series, or `max_samples_per_ts`, whichever is
+    smallest. The shape of `y` is: `(n_observations, output_chunk_length, n_samples)`, if `config` uses
+    `multi_models = True`, otherwise: `(n_observations, 1, n_samples)`.
 
-    Returns a :class:`~darts.utils.data.tabularization.LaggedData` instance. The feature matrix ``X`` has shape
-    `(n_observations, n_lagged_features, n_samples)`,
-    where `n_observations` equals either the number of time points shared between all specified series, or
-    `max_samples_per_ts`, whichever is smallest. The shape of `y` is: `(n_observations, output_chunk_length,
-    n_samples)`, if `config` uses `multi_models = True`, otherwise: `(n_observations, 1, n_samples)`.
+    With `is_training=False`, returns a :class:`~darts.utils.data.tabularization.LaggedTrainingData`. This is similar
+    to the training data instance above but without ``y`` and ``sample_weights``.
 
     Along the `n_lagged_features` axis, `X` has the following structure (for `\*_lags=[-2,-1]` and
     `\*_series.n_components = 2`):
@@ -173,35 +212,34 @@ def create_lagged_data(
         is fitted via :meth:`~darts.utils.data.tabularization.ForecastConfig.fit`; the caller's `config` is not
         modified.
     series
-        Optionally, the series for the `SKLearnModel` to predict. Must be specified if `is_training = True`,
-        or if `config` defines target lags. Can be specified as either a `TimeSeries` or as a
-        `Sequence[TimeSeries]`.
+        The target series for the `SKLearnModel` to predict. Must be specified if `is_training = True`, or if `config`
+        defines target lags. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
     past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike
-        `series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`. Can be
-        specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
+        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike `series`,
+        `past_covariates` are *not* to be predicted by the `SKLearnModel`. Can be specified as either a `TimeSeries` or
+        as a `Sequence[TimeSeries]`.
     future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
+        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will use as inputs.
+        Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
     max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
+        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent samples are
+        kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time, especially in cases
+        where many observations could be generated.
     check_inputs
-        Optionally, specifies that the series inputs and `stride` should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity, otherwise should be set to `True`.
+        Optionally, specifies that the series inputs and `stride` should be checked for validity. Should be set to
+        `False` if inputs have already been checked for validity, otherwise should be set to `True`.
     use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details. `use_moving_windows = False` is not supported when `config` has component-specific lags.
+        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all provided
+        series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method will always be
+        used, even when all provided series are of the same frequency. In general, setting to `True` results in faster
+        tabularization at the potential cost of higher memory usage. See Notes for further details.
+        `use_moving_windows = False` is not supported when `config` has component-specific lags.
     is_training
-        Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel`
-        (i.e. `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
-        `is_training = False`). If `is_training = True`, `series` must be specified, the output chunk
-        settings of `config` are used to build the labels, and a label array `y` is returned. Conversely, if
-        `is_training = False`, the returned `y` value is `None`.
+        Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel` (i.e.
+        `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
+        `is_training = False`). If `is_training = True`, `series` must be specified, the output chunk settings of
+        `config` are used to build the labels, and a label array `y` is returned. Conversely, if `is_training = False`,
+        the returned `y` value is `None`.
     concatenate
         Optionally, specifies that the feature and label arrays inside the returned
         :class:`~darts.utils.data.tabularization.LaggedData` should be concatenated along the sample axis instead of
@@ -228,7 +266,7 @@ def create_lagged_data(
 
     Returns
     -------
-    LaggedData
+    LaggedTrainingData
         Container with feature matrix ``X``, labels ``y`` (``None`` when ``is_training=False``), observation
         times, optional ``sample_weights``, and feature/label names when ``config`` is fitted. Static covariate
         columns are included in ``X`` when ``config.use_static_covariates=True`` and the target series carry static
@@ -253,12 +291,6 @@ def create_lagged_data(
     References
     ----------
     .. [1] https://otexts.com/fpp2/AR.html#AR
-    .. [2] https://unit8.com/resources/time-series-forecasting-using-past-and-future-external-data-with-darts/
-
-    See Also
-    --------
-        tabularization.create_lagged_component_names : return the lagged features names as a list of strings.
-
     """
     if series is None:
         raise_log(ValueError(f"`{SERIES_KIND_KEYS[TARGET]}` must be provided."))
@@ -404,227 +436,33 @@ def create_lagged_data(
 
     if concatenate:
         X = np.concatenate(X, axis=0)
+
+    feature_names = list(config.feature_names)
+    label_names = list(config.label_names)
+
     if not is_training:
-        y = None
-    elif concatenate:
+        return LaggedInferenceData(
+            X=X,
+            times=times,
+            feature_names=feature_names,
+            label_names=label_names,
+        )
+
+    if concatenate:
         y = np.concatenate(y, axis=0)
 
     if sample_weights and concatenate:
         sample_weights = np.concatenate(sample_weights, axis=0)
     elif not sample_weights:
         sample_weights = None
-    return LaggedData(
+
+    return LaggedTrainingData(
         X=X,
         y=y,
         times=times,
         sample_weights=sample_weights,
-    )
-
-
-def create_lagged_training_data(
-    config: ForecastConfig,
-    series: TimeSeriesLike,
-    past_covariates: TimeSeriesLike | None = None,
-    future_covariates: TimeSeriesLike | None = None,
-    *,
-    max_samples_per_ts: int | None = None,
-    check_inputs: bool = True,
-    use_moving_windows: bool = True,
-    concatenate: bool = True,
-    sample_weight: str | TimeSeriesLike | None = None,
-    stride: int = 1,
-    show_warnings: bool = True,
-) -> LaggedData:
-    """
-    Creates the features `X` and labels array `y` to train a lagged-variables `SKLearnModel` (e.g. an
-    `sklearn` model); the time index values of each observation is also returned.
-
-    Notes
-    -----
-    This function is simply a wrapper around `create_lagged_data`; for further details on the structure of `X`, please
-    refer to `help(create_lagged_data)`.
-
-    Parameters
-    ----------
-    config
-        The :class:`~darts.utils.data.tabularization.ForecastConfig` that defines the lags of the target series,
-        past covariates and future covariates, `output_chunk_length`, `output_chunk_shift` and `multi_models`.
-        Lags passed as a dictionary are specific to each component of the corresponding series. A copy of `config`
-        is fitted via :meth:`~darts.utils.data.tabularization.ForecastConfig.fit`; the caller's `config` is not
-        modified.
-    series
-        The series for the `SKLearnModel` to predict.
-    past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike `series`,
-        `past_covariates` are *not* to be predicted by the `SKLearnModel`.
-    future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs.
-    max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
-    check_inputs
-        Optionally, specifies that the series inputs and `stride` should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity, otherwise should be set to `True`.
-    use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details.
-    concatenate
-        Optionally, specifies that the feature and label arrays inside the returned
-        :class:`~darts.utils.data.tabularization.LaggedData` should be concatenated along the sample axis instead of
-        returned as sequences. When ``concatenate = False`` and ``Sequence[TimeSeries]`` inputs are provided, ``X`` and
-        ``y`` are lists; when ``concatenate = True``, they are single arrays. ``times`` is always a
-        ``Sequence[pd.Index]``.
-    sample_weight
-        Optionally, some sample weights to apply to the target `series` labels. They are applied per observation,
-        per label (each step in `output_chunk_length`), and per component.
-        If a series or sequence of series, then those weights are used. If the weight series only have a single
-        component / column, then the weights are applied globally to all components in `series`. Otherwise, for
-        component-specific weights, the number of components must match those of `series`.
-        If a string, then the weights are generated using built-in weighting functions. The available options are
-        `"linear"` or `"exponential"` decay - the further in the past, the lower the weight. The weights are
-        computed globally based on the length of the longest series in `series`. Then for each series, the weights
-        are extracted from the end of the global weights. This gives a common time weighting across all series.
-    stride
-        The number of time steps between consecutive samples, applied starting from the end of the series. This should
-        be used with caution as it might introduce bias in the forecasts.
-    show_warnings
-        Whether to show warnings.
-
-    Returns
-    -------
-    LaggedData
-        Container with feature matrix ``X``, labels ``y``, observation times, optional ``sample_weights``, and
-        feature/label names. See :func:`create_lagged_data` for array shapes.
-
-    Raises
-    ------
-    ValueError
-        If the specified time series do not share any times for which features and labels can be constructed.
-    ValueError
-        If the component-specific lags of `config` do not match the components of the corresponding series.
-    ValueError
-        If any of the series are too short to create features and labels for the requested lags and
-        `output_chunk_length` values.
-    ValueError
-        If the provided series do not share the same type of `time_index` (e.g. `series` uses a
-        pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
-    """
-    return create_lagged_data(
-        config,
-        series=series,
-        past_covariates=past_covariates,
-        future_covariates=future_covariates,
-        max_samples_per_ts=max_samples_per_ts,
-        check_inputs=check_inputs,
-        use_moving_windows=use_moving_windows,
-        is_training=True,
-        concatenate=concatenate,
-        sample_weight=sample_weight,
-        stride=stride,
-        show_warnings=show_warnings,
-    )
-
-
-def create_lagged_prediction_data(
-    config: ForecastConfig,
-    series: TimeSeriesLike,
-    past_covariates: TimeSeriesLike | None = None,
-    future_covariates: TimeSeriesLike | None = None,
-    *,
-    max_samples_per_ts: int | None = None,
-    check_inputs: bool = True,
-    use_moving_windows: bool = True,
-    concatenate: bool = True,
-    stride: int = 1,
-    show_warnings: bool = True,
-) -> LaggedData:
-    """
-    Creates the features `X` to produce a series of prediction from an already-trained `SKLearnModel`; the
-    time index values of each observation is also returned.
-
-    Notes
-    -----
-    This function is simply a wrapper around `create_lagged_data`; for further details on the structure of `X`, please
-    refer to `help(create_lagged_data)`.
-
-    Parameters
-    ----------
-    config
-        The :class:`~darts.utils.data.tabularization.ForecastConfig` that defines the lags of the target series,
-        past covariates and future covariates. Lags passed as a dictionary are specific to each component of the
-        corresponding series. A copy of `config` is resolved against the components of the (first) series; `config`
-        itself is not modified.
-    series
-        Optionally, the series for the `SKLearnModel` to predict. Must be specified if `config` defines target lags.
-    past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike the
-        `series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`.
-    future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs.
-    max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
-    check_inputs
-        Optionally, specifies that the series inputs and `stride` should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity, otherwise should be set to `True`.
-    use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details.
-    concatenate
-        Optionally, specifies that `X` should be returned as a single `np.ndarray`, instead of as a
-        `Sequence[np.ndarray]`. If each series input is specified as a `Sequence[TimeSeries]` and
-        `concatenate = False`, `X` will be a list whose `i`th element corresponds to the features formed by the `i`th
-        `TimeSeries` in each `Sequence[TimeSeries]` input. Conversely, if `concatenate = True` when
-        `Sequence[TimeSeries]` are provided, then `X` will be created by concatenating all features formed by each
-        `TimeSeries` along the `0`th axis. Note that `times` is still returned as `Sequence[pd.Index]`, even when
-        `concatenate = True`.
-    stride
-        The number of time steps between consecutive samples applied, starting from the end of the series. This should
-        be used with caution as it will cause gaps in the forecasts.
-    show_warnings
-        Whether to show warnings.
-
-    Returns
-    -------
-    LaggedData
-        Container with feature matrix ``X``, ``y=None``, observation times, and optional feature names.
-
-    Raises
-    ------
-    ValueError
-        If the specified time series do not share any times for which features can be constructed.
-    ValueError
-        If the component-specific lags of `config` do not match the components of the corresponding series.
-    ValueError
-        If any of the series are too short to create features for the requested lag values.
-    ValueError
-        If `series` is *not* specified when `config` defines target lags.
-    ValueError
-        If the provided series do not share the same type of `time_index` (e.g. `series` uses a
-        pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
-    """
-    return create_lagged_data(
-        config,
-        series=series,
-        past_covariates=past_covariates,
-        future_covariates=future_covariates,
-        max_samples_per_ts=max_samples_per_ts,
-        check_inputs=check_inputs,
-        use_moving_windows=use_moving_windows,
-        is_training=False,
-        concatenate=concatenate,
-        stride=stride,
-        show_warnings=show_warnings,
+        feature_names=feature_names,
+        label_names=label_names,
     )
 
 
