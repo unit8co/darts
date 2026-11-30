@@ -34,11 +34,11 @@ class OutputChunkStrategy(ABC):
             :meth:`estimator_index` lie in ``[0, output_chunk_length - 1]``.
         pred_dim
             Number of target time steps predicted at once by each underlying estimator (equals
-            ``output_chunk_length`` for :class:`DirectStrategy`, ``1`` for :class:`LastStepStrategy`).
+            ``output_chunk_length`` for :class:`DirectOutputStrategy`, ``1`` for :class:`LastStepOutputStrategy`).
         feature_lag_offset
             Offset subtracted from covariate lags and added to lookback when aligning lagged
             features with training labels and during autoregressive prediction (``0`` for
-            :class:`DirectStrategy`, ``output_chunk_length - 1`` for :class:`LastStepStrategy`).
+            :class:`DirectOutputStrategy`, ``output_chunk_length - 1`` for :class:`LastStepOutputStrategy`).
         name
             Short strategy identifier (e.g. ``"direct"`` or ``"last_step"``), used to derive
             settings such as ``multi_models``.

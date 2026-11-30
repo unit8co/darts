@@ -2,9 +2,7 @@
 Lags for tabularization
 -----------------------
 
-Semantic layer for the lags of a tabularized model: parsing and validating user-provided
-lags, handling ``output_chunk_shift`` and resolving component-specific lags against the components
-of the actual series.
+Semantic layer for the lags of a tabularized model.
 """
 
 from typing import NoReturn, Self, TypeVar
@@ -42,7 +40,7 @@ class Lags:
         Parameters
         ----------
         kind
-            The series type that the lags apply. One of ("target", "past", "future").
+            The series type that the lags apply to. One of ("target", "past", "future").
         shared
             Optionally, a set of lags is shared across all components. Mutually exclusive with `component_lags`.
         component_lags
@@ -77,10 +75,11 @@ class Lags:
 
         Parameters
         ----------
+        lags
+            The lags as given by the user (an integer, a list or tuple of integers, or a dictionary with
+            component-specific lags).
         kind
             The series type that the lags apply to. One of ("target", "past", "future").
-        lags
-            The lags to apply.
         """
         kind = _validate_kind(kind)
 
