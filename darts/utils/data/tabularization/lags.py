@@ -310,6 +310,7 @@ def _normalize_component_lags(
                             f"only integers. Given: {comp_lags}."
                         )
                     )
+            _check_uniqueness(comp_lags, lags_name, comp_name)
             return tuple(sorted(comp_lags))
 
         _raise_invalid_component_lags(
@@ -341,8 +342,19 @@ def _normalize_component_lags(
                         f"only strictly negative integers. Given: {comp_lags}."
                     )
                 )
+        _check_uniqueness(comp_lags, lags_name, comp_name)
         return tuple(sorted(comp_lags))
 
     _raise_invalid_component_lags(
         lags_name, comp_name, "strictly positive integer or a list", comp_lags
     )
+
+
+def _check_uniqueness(lags: list[int], lags_name: str, comp_name: str):
+    if len(lags) != len(set(lags)):
+        raise_log(
+            ValueError(
+                f"`{lags_name}` - `{comp_name}`: lags must be unique "
+                f"per component. Given: {lags}."
+            )
+        )
