@@ -221,11 +221,12 @@ class TestForecastConfig:
         }
         assert config.extreme_lags("target") == (-4, -1)
 
-    def test_extreme_lags_keep_the_unused_default(self):
+    def test_extreme_lags_with_unused_default(self):
         config = Tabularizer(lags={"a": [-1], "b": [-2], "default_lags": [-5]})
         target_lags = config.lags_for("target")
 
-        # the extremes include the default, even if no component uses it
+        # before fit, the extremes include the default, even if no component uses it
+        # this is because we don't know whether they will be used or not
         assert config.extreme_lags("target") == (-5, -1)
 
         _fit(config, ["a", "b"])
@@ -234,10 +235,9 @@ class TestForecastConfig:
             "a": (-1,),
             "b": (-2,),
         }
-        # the resolution does not change them; the resolved extremes only cover the
-        # lags of the actual components
-        assert config.extreme_lags("target") == (-5, -1)
-        assert target_lags.fitted_extreme_lags == (-2, -1)
+        # after fit, the extremes only cover the lags used by the actual components
+        assert config.extreme_lags("target") == (-2, -1)
+        assert target_lags.extreme_lags == (-2, -1)
 
     def test_unknown_component(self):
         config = Tabularizer(lags={"unknown": [-1]})

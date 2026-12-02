@@ -99,18 +99,15 @@ def _optimized_historical_forecasts_regression(
     n_trailing_observed = min(n_extra_steps, target_lag_gap)
     n_trailing_nan = n_extra_steps - n_trailing_observed
 
+    # how many steps the model predicts in a single forecast
+    n_output_steps = tabularizer.strategy.pred_dim
+    # how many steps the predicted step is ahead of the target end time (ignoring output_chunk_shift)
+    output_step_adjust = tabularizer.strategy.feature_lag_offset
+
     if multi_models:
-        # how many steps the model predicts in a single forecast
-        n_output_steps = output_chunk_length
-        # how many steps to adjust the first forecasted step (from a lag perspective)
-        output_step_adjust = 0
         # stride can be applied directly before `predict()`
         stride_tabularization = stride
     else:
-        # multi_models=False only predicts one step at a time
-        n_output_steps = 1
-        # the predicted step is `output_chunk_length - 1` ahead of the target end time
-        output_step_adjust = output_chunk_length - 1
         # stride can only be applied directly with auto-regression since `forecast_horizon` is
         # generated through multiple forecast iterations.
         # without auto-regression, we apply a trick for efficiency: all rows will be kept since the

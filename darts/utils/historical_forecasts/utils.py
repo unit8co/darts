@@ -34,6 +34,7 @@ from darts.utils.utils import n_steps_between
 
 if TYPE_CHECKING:
     from darts.models import SKLearnModel
+    from darts.models.forecasting.forecasting_model import ForecastingModel
 
 logger = get_logger(__name__)
 
@@ -45,7 +46,7 @@ ExtendedTimeIndex: TypeAlias = (
 
 
 def _historical_forecasts_general_checks(
-    model, series, kwargs, is_conformal: bool = False
+    model: ForecastingModel, series, kwargs, is_conformal: bool = False
 ):
     """
     Performs checks common to ForecastingModel and SKLearnModel backtest() methods
@@ -103,7 +104,7 @@ def _historical_forecasts_general_checks(
 
 
 def _general_checks_start(
-    model,
+    model: ForecastingModel,
     series: Sequence[TimeSeries],
     n: SimpleNamespace,
     is_conformal: bool,
@@ -231,7 +232,7 @@ def _general_checks_start(
             )
 
 
-def _general_checks_probabilistic(model, n: SimpleNamespace):
+def _general_checks_probabilistic(model: ForecastingModel, n: SimpleNamespace):
     # duplication of ForecastingModel.predict() check for the optimized historical forecasts implementations
     if not model.supports_probabilistic_prediction and n.num_samples > 1:
         raise_log(
@@ -364,7 +365,9 @@ def _general_checks_data_transformers(series: Sequence[TimeSeries], n: SimpleNam
             )
 
 
-def _general_checks_training(model, series: Sequence[TimeSeries], n: SimpleNamespace):
+def _general_checks_training(
+    model: ForecastingModel, series: Sequence[TimeSeries], n: SimpleNamespace
+):
     retrain = n.retrain
     val_length = n.val_length
 
@@ -497,7 +500,7 @@ def _general_checks_training(model, series: Sequence[TimeSeries], n: SimpleNames
 
 
 def _historical_forecasts_sanitize_kwargs(
-    model,
+    model: ForecastingModel,
     fit_kwargs: dict[str, Any] | None,
     predict_kwargs: dict[str, Any] | None,
     retrain: bool,
@@ -714,7 +717,7 @@ def _check_start(
 
 
 def _get_historical_forecasts_setup(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
@@ -808,7 +811,7 @@ def _get_historical_forecasts_setup(
 
 
 def _get_maximum_historical_forecastable_time_index(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     forecast_horizon: int,
     overlap_end: bool,
@@ -1110,7 +1113,7 @@ def _get_start_value_msg(
 
 
 def _adjust_historical_forecasts_time_index_training(
-    model,
+    model: ForecastingModel,
     historical_forecasts_time_index: ExtendedTimeIndex,
     series: TimeSeries,
     series_idx: int,
@@ -1208,7 +1211,7 @@ def _adjust_historical_forecasts_time_index_training(
 
 
 def _get_historical_forecast_boundaries(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     series_idx: int,
     past_covariates: TimeSeries | None,
@@ -1282,18 +1285,13 @@ def _get_historical_forecast_boundaries(
     if min_target_lag is not None:
         hist_fct_tgt_start += (min_target_lag - shift_start) * freq
 
-    # target lag has a gap between the max lag and the present;
+    # gap between forecast start time and end of historic target input
+    max_target_history_lag = -1
     if _is_sklearn_like(model):
         target_lags = model.tabularizer.extreme_lags(TARGET)
-    else:
-        target_lags = None
-
-    if target_lags is not None:
-        # for SKLearnModel we use the extreme lags and ignore component lags since
-        # we are only interested in the maximum lags
-        hist_fct_tgt_end += 1 * freq * target_lags[1]
-    else:
-        hist_fct_tgt_end -= 1 * freq
+        if target_lags is not None:
+            max_target_history_lag = target_lags[-1]
+    hist_fct_tgt_end += max_target_history_lag * freq
 
     # past covariate lags are < 0
     hist_fct_pc_start, hist_fct_pc_end = historical_forecasts_time_index
@@ -1346,7 +1344,7 @@ def _check_optimizable_historical_forecasts_global_models(
 
 
 def _process_historical_forecast_input(
-    model,
+    model: ForecastingModel,
     series: Sequence[TimeSeries],
     past_covariates: Sequence[TimeSeries] | None = None,
     future_covariates: Sequence[TimeSeries] | None = None,

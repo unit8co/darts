@@ -198,32 +198,19 @@ class Lags:
 
     @property
     def extreme_lags(self) -> tuple[int, int]:
-        """The minimum and maximum of the declared lags.
+        """The minimum and maximum of the lags used by the components.
 
-        They include the `'default_lags'` even if every component has explicit lags, and do not depend on the
-        resolution. The model uses them for its extreme lags and for the input windows of `predict()`.
+        Before :meth:`fit`, these are the declared lags, including ``default``. After :meth:`fit`, ``default``
+        only counts if at least one component uses it.
         """
         if self.shared is not None:
             values = list(self.shared)
+        elif self._fitted is not None:
+            values = [lag for lags in self._fitted.values() for lag in lags]
         else:
             values = [lag for lags in self.component_lags.values() for lag in lags]
             if self.default is not None:
                 values.extend(self.default)
-        return _min_max(values)
-
-    @property
-    def fitted_extreme_lags(self) -> tuple[int, int]:
-        """The minimum and maximum of the lags used by the fitted components.
-
-        Differs from :meth:`extreme_lags` when ``default_lags`` is declared but unused by any
-        fitted component. Tabularization uses this property for feature times and length checks.
-        """
-        if self.shared is not None:
-            values = list(self.shared)
-        else:
-            values = [
-                lag for lags in self.fitted_component_lags.values() for lag in lags
-            ]
         return _min_max(values)
 
 

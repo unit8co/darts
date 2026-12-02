@@ -237,25 +237,21 @@ class TestLags:
             {"a": [-2, -1], "b": [-3], "default_lags": [-5]}, kind="target"
         )
 
-        # the declared extremes include the default, even if no component uses it
+        # before fit, the declared extremes include the default
         assert lags.extreme_lags == (-5, -1)
-        with pytest.raises(ValueError, match="have not been fitted yet"):
-            _ = lags.fitted_extreme_lags
 
+        # after fit, the extremes only cover the lags used by the actual components
         lags.fit(_build_series(["a", "b"]))
+        assert lags.extreme_lags == (-3, -1)
 
-        # the resolution does not change the declared extremes; the fitted ones only
-        # cover the lags of the actual components
-        assert lags.extreme_lags == (-5, -1)
-        assert lags.fitted_extreme_lags == (-3, -1)
-
+        # refitting on a series where the default is used brings it back
         lags.fit(_build_series(["a", "b", "c"]))
-        assert lags.fitted_extreme_lags == (-5, -1)
+        assert lags.extreme_lags == (-5, -1)
 
-    def test_shared_fitted_extreme_lags_do_not_need_fit(self):
+    def test_shared_extreme_lags_do_not_need_fit(self):
         lags = Lags.parse([-4, -2], kind="target")
 
-        assert lags.extreme_lags == lags.fitted_extreme_lags == (-4, -2)
+        assert lags.extreme_lags == (-4, -2)
 
     def test_fitted_per_component_requires_fit(self):
         lags = Lags.parse(2, kind="target")
