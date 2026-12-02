@@ -340,3 +340,19 @@ class TestForecastConfig:
             config.fitted_component_lags("target")
 
         assert "`Lags` have not been fitted yet" in str(exc.value)
+
+    def test_requires_fit(self):
+        config = Tabularizer(lags=2, output_chunk_length=2)
+
+        with pytest.raises(ValueError, match="before accessing `feature_names`"):
+            _ = config.feature_names
+        with pytest.raises(ValueError, match="before accessing `label_names`"):
+            _ = config.label_names
+        with pytest.raises(ValueError, match="must be fitted before tabularization"):
+            config.create_lagged_data(_ts("a"))
+
+    def test_create_lagged_data_requires_target(self):
+        config = Tabularizer(lags=2).fit(_ts("a"))
+
+        with pytest.raises(ValueError, match="must be provided"):
+            config.create_lagged_data(None)

@@ -3,6 +3,7 @@ import pytest
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
     LastStepOutputStrategy,
+    OutputChunkStrategy,
 )
 
 
@@ -103,3 +104,39 @@ class TestLastStepOutputStrategy:
             strategy.estimator_index(4, 0, 3)
         with pytest.raises(ValueError):
             strategy.estimator_index(0, 3, 3)
+
+
+class TestOutputChunkValidation:
+    @pytest.mark.parametrize("horizon", [1.0, True, "0"])
+    def test_horizon_must_be_an_integer(self, horizon):
+        strategy = DirectOutputStrategy(output_chunk_length=4)
+
+        with pytest.raises(ValueError, match="`horizon` must be an integer"):
+            strategy.estimator_index(horizon, 0, 3)
+
+    @pytest.mark.parametrize("component", [1.0, True, "0"])
+    def test_component_must_be_an_integer(self, component):
+        strategy = DirectOutputStrategy(output_chunk_length=4)
+
+        with pytest.raises(ValueError, match="`component` must be an integer"):
+            strategy.estimator_index(0, component, 3)
+
+    @pytest.mark.parametrize("n_components", [0, -2])
+    def test_n_components_must_be_positive(self, n_components):
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
+
+        with pytest.raises(ValueError, match="`n_components` must be a positive"):
+            strategy.estimator_index(0, 0, n_components)
+
+    @pytest.mark.parametrize("n_components", [2.0, True, "3"])
+    def test_n_components_must_be_an_integer(self, n_components):
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
+
+        with pytest.raises(ValueError, match="`n_components` must be a positive"):
+            strategy.estimator_index(0, 0, n_components)
+
+    def test_abstract_estimator_index_base_is_a_no_op(self):
+        # the abstract base body is never reached through a concrete subclass
+        strategy = LastStepOutputStrategy(output_chunk_length=4)
+
+        assert OutputChunkStrategy._estimator_index(strategy, 0, 0, 1) is None

@@ -9,7 +9,7 @@ def _build_series(columns: list[str]) -> TimeSeries:
     return TimeSeries.from_values(np.zeros((1, len(columns))), columns=columns)
 
 
-class TestLagsParse:
+class TestLags:
     @pytest.mark.parametrize(
         "value,kind,expected",
         [
@@ -308,3 +308,19 @@ class TestLagsParse:
         assert shifted.shared == (-1, 0)
         assert lags.fitted_component_lags == {"a": (-2, -1)}
         assert shifted.fitted_component_lags == {"a": (-1, 0)}
+
+    def test_shared_and_component_lags_are_mutually_exclusive(self):
+        with pytest.raises(ValueError) as exc:
+            Lags(kind="target", shared=[-1], component_lags={"a": [-2]})
+
+        assert str(exc.value) == (
+            "`Lags` cannot define both shared and component-specific lags."
+        )
+
+    def test_empty_shared_lags_have_no_extreme_lags(self):
+        lags = Lags(kind="target", shared=[])
+
+        with pytest.raises(ValueError) as exc:
+            _ = lags.extreme_lags
+
+        assert str(exc.value) == "Lags must contain at least one lag."

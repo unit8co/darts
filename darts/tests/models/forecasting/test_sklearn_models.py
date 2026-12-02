@@ -5067,3 +5067,19 @@ class TestSKLearnModelInputValidation:
         preds = np.array([1.1, 2.1, 3.1])
         with pytest.raises(ValueError, match="Quantile must be between 0 and 1"):
             xgb_quantile_loss(labels, preds, quantile=1.5)
+
+    def test_lagged_label_names(self):
+        model = LinearRegressionModel(lags=2, output_chunk_length=2)
+        series = TimeSeries.from_values(np.arange(10.0).reshape(10, 1), columns=["x"])
+        model.fit(series)
+
+        assert model.lagged_label_names == ["x_target_hrz0", "x_target_hrz1"]
+
+    def test_lagged_features_require_covariates_when_lags_are_set(self):
+        model = LinearRegressionModel(lags=2, lags_past_covariates=2)
+        series = TimeSeries.from_values(np.arange(10.0).reshape(10, 1), columns=["x"])
+        past = TimeSeries.from_values(np.arange(10.0).reshape(10, 1), columns=["p"])
+        model.fit(series, past_covariates=past)
+
+        with pytest.raises(ValueError, match="cannot be `None`"):
+            model._get_lagged_features(series, None, None)
