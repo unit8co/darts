@@ -6,6 +6,7 @@ Additional TimeSeries related util functions
 from collections.abc import Sequence
 from enum import Enum
 from functools import total_ordering
+from typing import overload
 
 from darts import TimeSeries
 from darts.logging import raise_log
@@ -152,6 +153,16 @@ def seq2series(
 
     """
     return series2seq(ts, seq_type_out=SeriesType.SINGLE)
+
+
+@overload
+def get_single_series(ts: None) -> None: ...
+
+
+@overload
+def get_single_series(
+    ts: TimeSeriesLike | Sequence[Sequence[TimeSeries]],
+) -> TimeSeries: ...
 
 
 def get_single_series(

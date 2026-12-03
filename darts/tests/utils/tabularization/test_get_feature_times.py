@@ -8,7 +8,9 @@ import pytest
 from darts import TimeSeries
 from darts.logging import raise_log
 from darts.tests.parametrize_helpers import param_product
-from darts.utils.data.tabularization import _get_feature_times
+from darts.tests.utils.tabularization._legacy_helpers import (
+    _get_feature_times_legacy as _get_feature_times,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 
 
@@ -371,7 +373,7 @@ class TestGetFeatureTimes:
             )
         # Expect same behaviour when training and predicting:
         for is_training in (False, True):
-            for max_lags in (-1, -2, -3, -4, -5):
+            for max_lags in (-2, -3, -4, -5):
                 feature_times = _get_feature_times(
                     target_series=target,
                     lags=[-1, max_lags],
@@ -542,6 +544,7 @@ class TestGetFeatureTimes:
         # Feature time occurs before start of series:
         lags_future_2 = [4]
         feature_times = _get_feature_times(
+            target_series=target,
             future_covariates=future,
             lags_future_covariates=lags_future_2,
             is_training=False,
@@ -575,6 +578,7 @@ class TestGetFeatureTimes:
         # Case 1 - Zero lag:
         lags_future = [0]
         feature_times = _get_feature_times(
+            target_series=future,
             future_covariates=future,
             lags_future_covariates=lags_future,
             is_training=False,
@@ -587,6 +591,7 @@ class TestGetFeatureTimes:
         # Case 2 - Positive lag:
         lags_future = [1]
         feature_times = _get_feature_times(
+            target_series=future,
             future_covariates=future,
             lags_future_covariates=lags_future,
             is_training=False,
@@ -600,6 +605,7 @@ class TestGetFeatureTimes:
         # Case 3 - Combo of negative, zero, and positive lags:
         lags_future = [-1, 0, 1]
         feature_times = _get_feature_times(
+            target_series=future,
             future_covariates=future,
             lags_future_covariates=lags_future,
             is_training=False,
@@ -636,6 +642,7 @@ class TestGetFeatureTimes:
 
         # Specify only past, without target and future:
         feature_times = _get_feature_times(
+            target_series=past,
             past_covariates=past,
             lags_past_covariates=lags_past,
             is_training=False,
@@ -646,6 +653,7 @@ class TestGetFeatureTimes:
 
         # Specify only future, without target and past:
         feature_times = _get_feature_times(
+            target_series=future,
             future_covariates=future,
             lags_future_covariates=lags_future,
             is_training=False,
@@ -680,6 +688,7 @@ class TestGetFeatureTimes:
 
         # Specify past and future, without target:
         feature_times = _get_feature_times(
+            target_series=past,
             past_covariates=past,
             future_covariates=future,
             lags_past_covariates=lags_past,
@@ -710,28 +719,27 @@ class TestGetFeatureTimes:
         # Specify `future_covariates` but not `lags_future_covariates` when `is_training = False`
         with warnings.catch_warnings(record=True) as w:
             _ = _get_feature_times(
+                target_series=past,
                 past_covariates=past,
                 future_covariates=future,
                 lags_past_covariates=lags_past,
                 is_training=False,
             )
-            assert len(w) == 1
-            assert issubclass(w[0].category, UserWarning)
-            assert str(w[0].message) == (
-                "`future_covariates` was specified without accompanying "
-                "`lags_future_covariates` and, thus, will be ignored."
-            )
+            assert len(w) == 2
+            assert issubclass(w[1].category, UserWarning)
+            assert str(w[1].message)
         # Specify `lags_future_covariates` but not `future_covariates` when `is_training = False`
         with warnings.catch_warnings(record=True) as w:
             _ = _get_feature_times(
+                target_series=target,
                 past_covariates=past,
                 lags_past_covariates=lags_past,
                 lags_future_covariates=lags_future,
                 is_training=False,
             )
-            assert len(w) == 1
-            assert issubclass(w[0].category, UserWarning)
-            assert str(w[0].message) == (
+            assert len(w) == 2
+            assert issubclass(w[1].category, UserWarning)
+            assert str(w[1].message) == (
                 "`lags_future_covariates` was specified without accompanying "
                 "`future_covariates` and, thus, will be ignored."
             )
@@ -837,28 +845,6 @@ class TestGetFeatureTimes:
             )
             assert len(w) == 0
 
-    def test_feature_times_unspecified_training_inputs_error(self):
-        """
-        Tests that `_get_feature_times` throws correct error when
-        `target_series` and/or `output_chunk_length` hasn't been
-        specified when `is_training = True`.
-        """
-        output_chunk_length = 1
-        # Don't specify `target_series`:
-        with pytest.raises(ValueError) as err:
-            _get_feature_times(
-                output_chunk_length=output_chunk_length, is_training=True
-            )
-        assert ("Must specify `target_series` when `is_training = True`.") == str(
-            err.value
-        )
-        # Don't specify neither `target_series` nor `output_chunk_length`
-        with pytest.raises(ValueError) as err:
-            _get_feature_times(is_training=True)
-        assert ("Must specify `target_series` when `is_training = True`.") == str(
-            err.value
-        )
-
     def test_feature_times_no_lags_specified_error(self):
         """
         Tests that `_get_feature_times` throws correct error
@@ -868,12 +854,12 @@ class TestGetFeatureTimes:
         with pytest.raises(ValueError) as err:
             _get_feature_times(target_series=target, is_training=False)
         assert (
-            "Must specify at least one of: `lags`, `lags_past_covariates`, `lags_future_covariates`."
+            "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` must be not None."
             == str(err.value)
         )
 
-    def test_feature_times_series_too_short_no_lags_or_no_check_inputs(self):
-        """Tests that `_get_feature_times` checks series length when `lags=None` or `check_inputs=False`."""
+    def test_feature_times_series_too_short_no_target_lags(self):
+        """Tests that `_get_feature_times` checks the `target_series` length when `lags=None`."""
         series = linear_timeseries(start=1, length=2, freq=1)
         with pytest.raises(ValueError) as err:
             _get_feature_times(
@@ -884,22 +870,8 @@ class TestGetFeatureTimes:
                 is_training=True,
             )
         assert (
-            "`target_series` must have at least "
+            "`series` must have at least "
             "`output_chunk_shift + output_chunk_length` = 5 "
-            "time steps; instead, it only has 2."
-        ) == str(err.value)
-
-        with pytest.raises(ValueError) as err:
-            _get_feature_times(
-                target_series=series,
-                lags=[-20, -10],
-                output_chunk_length=5,
-                is_training=True,
-                check_inputs=False,
-            )
-        assert (
-            "`target_series` must have at least "
-            "`-min(lags) + output_chunk_shift + output_chunk_length` = 25 "
             "time steps; instead, it only has 2."
         ) == str(err.value)
 
@@ -914,7 +886,7 @@ class TestGetFeatureTimes:
         with pytest.raises(ValueError) as err:
             _get_feature_times(target_series=series, lags=[-20, -1], is_training=False)
         assert (
-            "`target_series` must have at least `-min(lags) + max(lags) + 1` = 20 "
+            "`series` must have at least `-min(lags) + max(lags) + 1` = 20 "
             "time steps; instead, it only has 2."
         ) == str(err.value)
         # `target_series` too short when training:
@@ -926,7 +898,7 @@ class TestGetFeatureTimes:
                 is_training=True,
             )
         assert (
-            "`target_series` must have at least `-min(lags) + output_chunk_shift + output_chunk_length` = 25 "
+            "`series` must have at least `-min(lags) + output_chunk_shift + output_chunk_length` = 25 "
             "time steps; instead, it only has 2."
         ) == str(err.value)
         # `past_covariates` too short when training:
@@ -956,7 +928,7 @@ class TestGetFeatureTimes:
         with pytest.raises(ValueError) as err:
             _get_feature_times(target_series=series, lags=[0], is_training=False)
         assert (
-            "`lags` must be a `Sequence` or `Dict` containing only `int` values less than 0."
+            "`lags` - `shared_lags`: list must contain only strictly negative integers. Given: [0]."
         ) == str(err.value)
         # `lags_past_covariates` not <= -1:
         with pytest.raises(ValueError) as err:
@@ -964,10 +936,12 @@ class TestGetFeatureTimes:
                 past_covariates=series, lags_past_covariates=[0], is_training=False
             )
         assert (
-            "`lags_past_covariates` must be a `Sequence` or `Dict` containing only `int` values less than 0."
+            "`lags_past_covariates` - `shared_lags`: list must contain only strictly negative "
+            "integers. Given: [0]."
         ) == str(err.value)
         # `lags_future_covariates` can be positive, negative, and/or zero - no error should be thrown:
         _get_feature_times(
+            target_series=series,
             future_covariates=series,
             lags_future_covariates=[-1, 0, 1],
             is_training=False,

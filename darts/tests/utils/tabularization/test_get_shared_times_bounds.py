@@ -1,7 +1,9 @@
 import pandas as pd
 import pytest
 
-from darts.utils.data.tabularization import get_shared_times_bounds
+from darts.utils.data.tabularization.tabularization import (
+    _get_shared_times_bounds as get_shared_times_bounds,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 
 

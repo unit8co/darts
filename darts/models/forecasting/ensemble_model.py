@@ -18,6 +18,7 @@ from darts.models.forecasting.forecasting_model import (
 )
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.utils import FUTURE_COV
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.ts_utils import series2seq
 from darts.utils.utils import TORCH_AVAILABLE
@@ -336,7 +337,7 @@ class EnsembleModel(GlobalForecastingModel):
         """
         if self.ensemble_model is None:
             return n
-        ens_lags = self.ensemble_model.lags["future"]
+        ens_lags = self.ensemble_model.tabularizer.extreme_lags(FUTURE_COV)
         base_shift = self.output_chunk_shift
         return (
             max(ens_lags)
