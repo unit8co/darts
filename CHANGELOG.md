@@ -87,6 +87,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 ### For developers of the library:
 
+- Release workflow actions are pinned to commit SHAs.
 - Refactored the tabularization of `SKLearnModel` around a single `Tabularizer`, which is shared by `fit()`, `predict()`, optimized historical forecasts and the SHAP explainers. The lags are parsed and validated by a single internal `Lags` class, and the mapping of output chunk steps to estimators (`multi_models`) is handled by output chunk strategies. Forecasts are unchanged. [#3320](https://github.com/unit8co/darts/pull/3320) by [JuanCruzC97](https://github.com/JuanCruzC97) and [Dennis Bader](https://github.com/dennisbader).
 - Updated the [contribution guidelines](https://github.com/unit8co/darts/blob/master/CONTRIBUTING.md) and added [AGENTS.md](https://github.com/unit8co/darts/blob/master/AGENTS.md): external pull requests must link an issue with the maintainer `ok` label (use `Fixes` / `Addresses` in the PR description); AI-assisted work requires human review and disclosure. [#3314](https://github.com/unit8co/darts/pull/3314) by [Dennis Bader](https://github.com/dennisbader).
 - Added the **contribution-gate** GitHub Actions check enforcing the approved-issue requirement for pull requests from outside collaborators. [#3314](https://github.com/unit8co/darts/pull/3314) by [Dennis Bader](https://github.com/dennisbader).
