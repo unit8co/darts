@@ -28,6 +28,17 @@ Data processing example notebook:
 
    examples/02-data-processing.ipynb
 
+Window Transforms
+=================
+
+An example of using rolling and expanding windows to build past covariates
+and fit a forecasting model:
+
+.. toctree::
+   :maxdepth: 1
+
+   examples/30-window-transforms.ipynb
+
 
 Static Covariates
 =================
