@@ -32,6 +32,13 @@ class _UntrustedCheckpointClass:
     """Module-level stand-in for an attacker-chosen class outside trusted packages."""
 
 
+def test_wrapper_uses_registered_alias(tmp_path):
+    path = tmp_path / "alias.pt"
+    torch.save(min, path)
+    with safe_globals([(max, "builtins.min")]):
+        assert load_wrapper_safely(path) is max
+
+
 class TestSafeGlobalsForCheckpoint:
     def test_missing_file_raises(self):
         with pytest.raises(FileNotFoundError):
