@@ -78,14 +78,28 @@ class DatasetLoader(ABC):
         time_series: TimeSeries
             A TimeSeries object that contains the dataset
         """
-        if not self._is_already_downloaded():
-            if self._metadata.uri.endswith(".zip"):
-                self._download_zip_dataset(self._get_path_dataset())
+        destination = self._get_path_dataset()
+        if destination.is_file():
+            try:
+                self._check_dataset_integrity_or_raise(destination)
+            except DatasetLoadingException:
+                logger.warning(
+                    "Replacing dataset cache entry with an invalid checksum."
+                )
             else:
-                self._download_dataset(self._get_path_dataset())
-        self._check_dataset_integrity_or_raise(self._get_path_dataset())
+                return self._load_from_disk(destination, self._metadata)
 
-        return self._load_from_disk(self._get_path_dataset(), self._metadata)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+            staged = Path(staging, destination.name)
+            if self._metadata.uri.endswith(".zip"):
+                self._download_zip_dataset(staged)
+            else:
+                self._download_dataset(staged)
+            self._check_dataset_integrity_or_raise(staged)
+            staged.replace(destination)
+
+        return self._load_from_disk(destination, self._metadata)
 
     def _check_dataset_integrity_or_raise(self, path: Path):
         """
@@ -127,7 +141,6 @@ class DatasetLoader(ABC):
             logger.warning(
                 "Loading a CSV file does not use the pre_process_zipped_csv_fn"
             )
-        os.makedirs(self._root_path, exist_ok=True)
         try:
             request = requests.get(self._metadata.uri)
             request.raise_for_status()
@@ -145,7 +158,6 @@ class DatasetLoader(ABC):
         if self._metadata.pre_process_csv_fn:
             logger.warning("Loading a ZIP file does not use the pre_process_csv_fn")
 
-        os.makedirs(self._root_path, exist_ok=True)
         try:
             request = requests.get(self._metadata.uri)
             request.raise_for_status()
@@ -184,9 +196,6 @@ class DatasetLoader(ABC):
 
     def _get_path_dataset(self) -> Path:
         return Path(os.path.join(self._root_path, self._metadata.name))
-
-    def _is_already_downloaded(self) -> bool:
-        return os.path.isfile(self._get_path_dataset())
 
     def _format_time_column(self, df):
         df[self._metadata.header_time] = pd.to_datetime(
