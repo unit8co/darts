@@ -1532,6 +1532,11 @@ class TimeSeries:
     def from_pickle(cls, path: str) -> Self:
         """Read a pickled ``TimeSeries``.
 
+        .. warning::
+            Only load pickle files from trusted sources. Loading a pickle can execute
+            arbitrary Python code. Use :meth:`from_json` for exchanging series data
+            with external sources.
+
         Parameters
         ----------
         path : string
@@ -4503,6 +4508,9 @@ class TimeSeries:
 
     def to_pickle(self, path: str, protocol: int = pickle.HIGHEST_PROTOCOL):
         """Save the series in pickle format.
+
+        Recipients must trust the source before loading a pickle. Use :meth:`to_json`
+        to share series data across a trust boundary.
 
         Parameters
         ----------
