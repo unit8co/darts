@@ -3,11 +3,13 @@ Optimized Historical Forecasts Utils
 ------------------------------------
 """
 
+from __future__ import annotations
+
 import inspect
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeGuard, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -21,6 +23,7 @@ from darts.dataprocessing.transformers import (
 from darts.logging import get_logger, raise_log
 from darts.timeseries import TimeSeries, slice_intersect
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
+from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.ts_utils import (
     SeriesType,
     get_series_seq_type,
@@ -28,6 +31,10 @@ from darts.utils.ts_utils import (
     series2seq,
 )
 from darts.utils.utils import n_steps_between
+
+if TYPE_CHECKING:
+    from darts.models import SKLearnModel
+    from darts.models.forecasting.forecasting_model import ForecastingModel
 
 logger = get_logger(__name__)
 
@@ -39,7 +46,7 @@ ExtendedTimeIndex: TypeAlias = (
 
 
 def _historical_forecasts_general_checks(
-    model, series, kwargs, is_conformal: bool = False
+    model: ForecastingModel, series, kwargs, is_conformal: bool = False
 ):
     """
     Performs checks common to ForecastingModel and SKLearnModel backtest() methods
@@ -97,7 +104,7 @@ def _historical_forecasts_general_checks(
 
 
 def _general_checks_start(
-    model,
+    model: ForecastingModel,
     series: Sequence[TimeSeries],
     n: SimpleNamespace,
     is_conformal: bool,
@@ -225,7 +232,7 @@ def _general_checks_start(
             )
 
 
-def _general_checks_probabilistic(model, n: SimpleNamespace):
+def _general_checks_probabilistic(model: ForecastingModel, n: SimpleNamespace):
     # duplication of ForecastingModel.predict() check for the optimized historical forecasts implementations
     if not model.supports_probabilistic_prediction and n.num_samples > 1:
         raise_log(
@@ -358,7 +365,9 @@ def _general_checks_data_transformers(series: Sequence[TimeSeries], n: SimpleNam
             )
 
 
-def _general_checks_training(model, series: Sequence[TimeSeries], n: SimpleNamespace):
+def _general_checks_training(
+    model: ForecastingModel, series: Sequence[TimeSeries], n: SimpleNamespace
+):
     retrain = n.retrain
     val_length = n.val_length
 
@@ -491,7 +500,7 @@ def _general_checks_training(model, series: Sequence[TimeSeries], n: SimpleNames
 
 
 def _historical_forecasts_sanitize_kwargs(
-    model,
+    model: ForecastingModel,
     fit_kwargs: dict[str, Any] | None,
     predict_kwargs: dict[str, Any] | None,
     retrain: bool,
@@ -708,7 +717,7 @@ def _check_start(
 
 
 def _get_historical_forecasts_setup(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
@@ -802,7 +811,7 @@ def _get_historical_forecasts_setup(
 
 
 def _get_maximum_historical_forecastable_time_index(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     forecast_horizon: int,
     overlap_end: bool,
@@ -906,10 +915,10 @@ def _get_maximum_historical_forecastable_time_index(
     if min_target_lag is None:
         min_target_lag = 0
 
-    # if SKLearnModel is not multi_models, prediction steps < output_chunk_length must look further into the past
-    is_single_sklearn_model = getattr(model, "multi_models", None) is False
-    if is_single_sklearn_model:
-        extra_lookback = model.output_chunk_length - 1
+    if _is_sklearn_like(model):
+        # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
+        # might look further into the past
+        extra_lookback = model.tabularizer.strategy.feature_lag_offset
     else:
         extra_lookback = 0
 
@@ -1104,7 +1113,7 @@ def _get_start_value_msg(
 
 
 def _adjust_historical_forecasts_time_index_training(
-    model,
+    model: ForecastingModel,
     historical_forecasts_time_index: ExtendedTimeIndex,
     series: TimeSeries,
     series_idx: int,
@@ -1202,7 +1211,7 @@ def _adjust_historical_forecasts_time_index_training(
 
 
 def _get_historical_forecast_boundaries(
-    model,
+    model: ForecastingModel,
     series: TimeSeries,
     series_idx: int,
     past_covariates: TimeSeries | None,
@@ -1252,9 +1261,10 @@ def _get_historical_forecast_boundaries(
         output_chunk_shift,
     ) = model.extreme_lags
 
-    # SKLearn models with `multi_models=False` require additional lookback
-    if not getattr(model, "multi_models", True) and model.output_chunk_length > 1:
-        shift_start = model.output_chunk_length - 1
+    if _is_sklearn_like(model):
+        # depending on SKLearnModel output strategy, prediction steps < output_chunk_length
+        # might look further into the past
+        shift_start = model.tabularizer.strategy.feature_lag_offset
     else:
         shift_start = 0
 
@@ -1275,13 +1285,13 @@ def _get_historical_forecast_boundaries(
     if min_target_lag is not None:
         hist_fct_tgt_start += (min_target_lag - shift_start) * freq
 
-    # target lag has a gap between the max lag and the present;
-    if hasattr(model, "lags") and model.lags.get("target"):
-        # for SKLearnModel we use the 'lags' and ignore component lags since we are only
-        # interested in the maximum lags
-        hist_fct_tgt_end += 1 * freq * model.lags.get("target")[-1]
-    else:
-        hist_fct_tgt_end -= 1 * freq
+    # gap between forecast start time and end of historic target input
+    max_target_history_lag = -1
+    if _is_sklearn_like(model):
+        target_lags = model.tabularizer.extreme_lags(TARGET)
+        if target_lags is not None:
+            max_target_history_lag = target_lags[-1]
+    hist_fct_tgt_end += max_target_history_lag * freq
 
     # past covariate lags are < 0
     hist_fct_pc_start, hist_fct_pc_end = historical_forecasts_time_index
@@ -1334,7 +1344,7 @@ def _check_optimizable_historical_forecasts_global_models(
 
 
 def _process_historical_forecast_input(
-    model,
+    model: ForecastingModel,
     series: Sequence[TimeSeries],
     past_covariates: Sequence[TimeSeries] | None = None,
     future_covariates: Sequence[TimeSeries] | None = None,
@@ -1665,3 +1675,9 @@ def _extend_series_for_overlap_end(
             series_.append_values(np.full((missing_steps,) + series_.shape[1:], np.nan))
         )
     return series if series_extended is None else series_extended
+
+
+def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
+    from darts.models.forecasting.sklearn_model import SKLearnModel
+
+    return isinstance(model, SKLearnModel)

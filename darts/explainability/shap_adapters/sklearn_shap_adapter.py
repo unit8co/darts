@@ -15,7 +15,8 @@ from darts.explainability.shap_adapters.shap_adapter import (
 from darts.logging import get_logger, raise_log
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization import create_lagged_prediction_data
+from darts.utils.data.tabularization.utils import FUTURE_COV, PAST_COV
+from darts.utils.likelihood_models.sklearn import QuantileRegression
 from darts.utils.multioutput import MultiOutputMixin
 
 logger = get_logger(__name__)
@@ -73,36 +74,31 @@ class SKLearnShapAdapter(ShapAdapter):
         shap_method: SHAPMethod,
         **kwargs,
     ) -> shap.Explainer | dict[int, dict[int, shap.Explainer]]:
-        likelihood = model.likelihood
-        has_quantile_container = model._model_container is not None
-
-        if has_quantile_container:
-            first_q_model = next(iter(model._model_container.values()))
-            uses_multi_output = isinstance(first_q_model, MultiOutputMixin)
-        else:
-            uses_multi_output = isinstance(model.model, MultiOutputMixin)
-
-        if not uses_multi_output and not has_quantile_container:
-            # native multioutput, no per-quantile models -> single explainer
+        estimator = model.model
+        if not isinstance(estimator, MultiOutputMixin):
+            # native multioutput -> single explainer
             return self._build_explainer_sklearn(
-                model_sklearn=model.model,
+                model_sklearn=estimator,
                 background_arr=background_arr,
                 shap_method=shap_method,
                 **kwargs,
             )
 
-        # per-estimator explainers (MultiOutputMixin and/or QuantileRegression)
+        # per-estimator explainers (MultiOutputMixin)
+        likelihood = model.likelihood
         n_params = likelihood.num_parameters if likelihood is not None else 1
+        is_quantile_regression = type(likelihood) is QuantileRegression
+
         # without a quantile container, each estimator natively outputs all likelihood
         # parameters of its target component, so there is one explainer per target
         n_estimators = (
-            self.n_targets_likelihood if has_quantile_container else self.n_targets
+            self.n_targets_likelihood if is_quantile_regression else self.n_targets
         )
         explainers = {}
         for i in range(self.n):
             explainers[i] = {}
             for j in range(n_estimators):
-                if has_quantile_container:
+                if is_quantile_regression:
                     target_dim = j // n_params
                     quantile = likelihood.quantiles[j % n_params]
                 else:
@@ -165,26 +161,23 @@ class SKLearnShapAdapter(ShapAdapter):
         n_samples: int | None = None,
         input_type: str = "background",
     ) -> tuple[np.ndarray, pd.Index]:
-        lags_list = self.model._get_lags("target")
-        lags_past_covariates_list = self.model._get_lags("past")
-        lags_future_covariates_list = self.model._get_lags("future")
-
-        X, indexes = create_lagged_prediction_data(
-            target_series=series if lags_list else None,
-            past_covariates=past_covariates if lags_past_covariates_list else None,
+        # use the fitted model's config as is: re-resolving it against the input series
+        # would change the model's state
+        tabularizer = self.model.tabularizer
+        data = tabularizer.create_lagged_data(
+            series=series,
+            past_covariates=(
+                past_covariates if tabularizer.has_lags(PAST_COV) else None
+            ),
             future_covariates=(
-                future_covariates if lags_future_covariates_list else None
+                future_covariates if tabularizer.has_lags(FUTURE_COV) else None
             ),
-            lags=lags_list,
-            lags_past_covariates=lags_past_covariates_list if past_covariates else None,
-            lags_future_covariates=(
-                lags_future_covariates_list if future_covariates else None
-            ),
-            uses_static_covariates=self.model.uses_static_covariates,
-            last_static_covariates_shape=self.model._static_covariates_shape,
+            check_inputs=True,
+            is_training=False,
         )
+        indexes = data.times
         # Remove sample axis:
-        X = X[:, :, 0]
+        X = data.X[:, :, 0]
 
         if input_type == "background" and len(X) <= MIN_BACKGROUND_SAMPLE:
             raise_log(
@@ -219,14 +212,7 @@ class SKLearnShapAdapter(ShapAdapter):
         }
 
     def _get_default_shap_method(self, model: SKLearnModel) -> SHAPMethod:
-        if model._model_container is not None:
-            # quantile models
-            q = model.likelihood.quantiles[model.likelihood._median_idx]
-            actual_model = model._model_container[q]
-        else:
-            # regular models
-            actual_model = model.model
-
+        actual_model = model.model
         if isinstance(actual_model, MultiOutputMixin):
             sklearn_model = actual_model.estimator
         else:

@@ -354,12 +354,13 @@ def _darts_core_allowed_bases() -> type | tuple[type, ...] | None:
         )
         from darts.models.filtering.filtering_model import FilteringModel
         from darts.models.forecasting.forecasting_model import ForecastingModel
-        from darts.models.forecasting.sklearn_model import _QuantileModelContainer
+        from darts.utils.data.tabularization.lags import Lags
+        from darts.utils.data.tabularization.output_chunk import OutputChunkStrategy
+        from darts.utils.data.tabularization.tabularizer import Tabularizer
         from darts.utils.likelihood_models.base import Likelihood, LikelihoodType
     except Exception:  # pragma: no cover
         return None
     return (
-        _QuantileModelContainer,
         TimeSeries,
         CovariatesIndexGenerator,
         Encoder,
@@ -369,6 +370,9 @@ def _darts_core_allowed_bases() -> type | tuple[type, ...] | None:
         ForecastingModel,
         Likelihood,
         LikelihoodType,
+        Tabularizer,
+        Lags,
+        OutputChunkStrategy,
     )
 
 

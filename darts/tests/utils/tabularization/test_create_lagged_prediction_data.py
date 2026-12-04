@@ -10,7 +10,9 @@ from darts import TimeSeries
 from darts import concatenate as darts_concatenate
 from darts.logging import raise_log
 from darts.tests.parametrize_helpers import param_product
-from darts.utils.data.tabularization import create_lagged_prediction_data
+from darts.tests.utils.tabularization._legacy_helpers import (
+    _create_lagged_prediction_data as create_lagged_prediction_data,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 from darts.utils.utils import n_steps_between
 
@@ -259,6 +261,8 @@ class TestCreateLaggedPredictionData:
         actual value in `series` will occur at an index of `2` instead of `0`. To 'undo' this, we must subtract off
         the number of prepended value from the lag-offseted indices before retrieving values from `series`.
         """
+        if lags is not None:
+            lags = sorted(lags)
         if lags is None:
             X_block = None
         else:
@@ -403,7 +407,7 @@ class TestCreateLaggedPredictionData:
             if all(lags_is_none):
                 continue
             X, times = create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -506,7 +510,7 @@ class TestCreateLaggedPredictionData:
             if all(lags_is_none):
                 continue
             X, times = create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -608,7 +612,7 @@ class TestCreateLaggedPredictionData:
                 continue
             # Using moving window method:
             X_mw, times_mw = create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -620,7 +624,7 @@ class TestCreateLaggedPredictionData:
             )
             # Using time intersection method:
             X_ti, times_ti = create_lagged_prediction_data(
-                target_series=target if lags else None,
+                target_series=target,
                 past_covariates=past if lags_past else None,
                 future_covariates=future if lags_future else None,
                 lags=lags,
@@ -1012,7 +1016,9 @@ class TestCreateLaggedPredictionData:
                         uses_static_covariates=False,
                         use_moving_windows=use_moving_windows,
                     )
-            assert "Must specify at least one series-lags pair." == str(err.value)
+            assert str(err.value) == (
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
+            )
 
     def test_lagged_prediction_data_no_lags_specified_error(self):
         """
@@ -1029,7 +1035,7 @@ class TestCreateLaggedPredictionData:
                     uses_static_covariates=False,
                 )
             assert (
-                "Must specify at least one of: `lags`, `lags_past_covariates`, `lags_future_covariates`."
+                "At least one of `lags`, `lags_past_covariates` or `lags_future_covariates` must be not None."
                 == str(err.value)
             )
 
@@ -1050,12 +1056,13 @@ class TestCreateLaggedPredictionData:
                     use_moving_windows=use_moving_windows,
                 )
             assert (
-                "`target_series` must have at least "
+                "`series` must have at least "
                 "`-min(lags) + max(lags) + 1` = 20 "
                 "time steps; instead, it only has 2."
             ) == str(err.value)
             with pytest.raises(ValueError) as err:
                 create_lagged_prediction_data(
+                    target_series=series,
                     past_covariates=series,
                     lags_past_covariates=[-20, -1],
                     uses_static_covariates=False,
@@ -1089,21 +1096,24 @@ class TestCreateLaggedPredictionData:
                     use_moving_windows=use_moving_windows,
                 )
             assert (
-                "`lags` must be a `Sequence` or `Dict` containing only `int` values less than 0."
+                "`lags` - `shared_lags`: list must contain only strictly negative integers. Given: [0]."
             ) == str(err.value)
             # Test invalid `lags_past_covariates` values:
             with pytest.raises(ValueError) as err:
                 create_lagged_prediction_data(
+                    target_series=series,
                     past_covariates=series,
                     lags_past_covariates=[0],
                     uses_static_covariates=False,
                     use_moving_windows=use_moving_windows,
                 )
             assert (
-                "`lags_past_covariates` must be a `Sequence` or `Dict` containing only `int` values less than 0."
+                "`lags_past_covariates` - `shared_lags`: list must contain only strictly negative "
+                "integers. Given: [0]."
             ) == str(err.value)
             # This should *not* throw an error:
             create_lagged_prediction_data(
+                target_series=series,
                 future_covariates=series,
                 lags_future_covariates=[-1, 0, 1],
                 uses_static_covariates=False,
@@ -1112,14 +1122,13 @@ class TestCreateLaggedPredictionData:
 
     def test_lagged_prediction_data_unspecified_lag_or_series_warning(self):
         """
-        Tests that `create_lagged_prediction_data` throws correct
-        user warnings when a series is specified without any
-        corresponding lags, or vice versa.
+        Series specified without lags are warned and ignored; lags specified without the
+        matching series are rejected while resolving the config.
         """
         series = linear_timeseries(start=1, length=20, freq=1)
         lags = [-1]
-        # Check warnings thrown by 'moving windows' method and by 'time intersection' method:
         for use_moving_windows in (False, True):
+            # `future_covariates` without `lags_future_covariates` warns and is ignored.
             with warnings.catch_warnings(record=True) as w:
                 _ = create_lagged_prediction_data(
                     target_series=series,
@@ -1134,8 +1143,9 @@ class TestCreateLaggedPredictionData:
                     "`future_covariates` was specified without accompanying "
                     "`lags_future_covariates` and, thus, will be ignored."
                 )
-            # Specify `lags_future_covariates` but not `future_covariates`:
-            with warnings.catch_warnings(record=True) as w:
+
+            # Lags without their series cannot be resolved.
+            with pytest.raises(ValueError) as err:
                 _ = create_lagged_prediction_data(
                     target_series=series,
                     lags=lags,
@@ -1143,37 +1153,11 @@ class TestCreateLaggedPredictionData:
                     uses_static_covariates=False,
                     use_moving_windows=use_moving_windows,
                 )
-                assert len(w) == 1
-                assert issubclass(w[0].category, UserWarning)
-                assert str(w[0].message) == (
-                    "`lags_future_covariates` was specified without accompanying "
-                    "`future_covariates` and, thus, will be ignored."
-                )
-            # Specify `lags_future_covariates` but not `future_covariates`, and
-            # `past_covariates` but not `lags_past_covariates`, and `target_series`
-            # but not `lags`:
-            with warnings.catch_warnings(record=True) as w:
-                _ = create_lagged_prediction_data(
-                    target_series=series,
-                    lags=lags,
-                    past_covariates=series,
-                    lags_future_covariates=lags,
-                    uses_static_covariates=False,
-                    use_moving_windows=use_moving_windows,
-                )
-                assert len(w) == 2
-                assert issubclass(w[0].category, UserWarning)
-                assert issubclass(w[1].category, UserWarning)
-                assert str(w[0].message) == (
-                    "`past_covariates` was specified without accompanying "
-                    "`lags_past_covariates` and, thus, will be ignored."
-                )
-                assert str(w[1].message) == (
-                    "`lags_future_covariates` was specified without accompanying "
-                    "`future_covariates` and, thus, will be ignored."
-                )
-            # Specify `target_series` but not `lags` - this *should* throw
-            # a warning when creating prediction data:
+            assert str(err.value) == (
+                "`lags_future_covariates` were defined, but no `future_covariates` were provided."
+            )
+
+            # `target_series` without `lags` warns and is ignored.
             with warnings.catch_warnings(record=True) as w:
                 _ = create_lagged_prediction_data(
                     target_series=series,
@@ -1185,22 +1169,6 @@ class TestCreateLaggedPredictionData:
                 assert len(w) == 1
                 assert issubclass(w[0].category, UserWarning)
                 assert str(w[0].message) == (
-                    "`target_series` was specified without accompanying "
+                    "`series` was specified without accompanying "
                     "`lags` and, thus, will be ignored."
-                )
-            # Specify `target_series` but not `lags` - this *should* throw
-            # a warning when creating prediction data:
-            with warnings.catch_warnings(record=True) as w:
-                _ = create_lagged_prediction_data(
-                    lags=lags,
-                    past_covariates=series,
-                    lags_past_covariates=lags,
-                    uses_static_covariates=False,
-                    use_moving_windows=use_moving_windows,
-                )
-                assert len(w) == 1
-                assert issubclass(w[0].category, UserWarning)
-                assert str(w[0].message) == (
-                    "`lags` was specified without accompanying "
-                    "`target_series` and, thus, will be ignored."
                 )

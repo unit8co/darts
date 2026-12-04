@@ -340,7 +340,7 @@ class TestClassifierModel:
         model = clf(lags=4, use_static_covariates=False, **kwargs)
         model.fit(series.with_static_covariates(None))
         assert not model.uses_static_covariates
-        assert model._static_covariates_shape is None
+        assert model.tabularizer.static_covariates_shape is None
         preds = model.predict(n=2, series=series)
         np.testing.assert_almost_equal(
             preds.static_covariates.values,
@@ -351,7 +351,9 @@ class TestClassifierModel:
         model = clf(lags=4, use_static_covariates=True, **kwargs)
         model.fit([series, series])
         assert model.uses_static_covariates
-        assert model._static_covariates_shape == series.static_covariates.shape
+        assert (
+            model.tabularizer.static_covariates_shape == series.static_covariates.shape
+        )
         preds = model.predict(n=2, series=[series, series])
         for pred in preds:
             pred.static_covariates.equals(series.static_covariates)
