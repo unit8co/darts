@@ -78,16 +78,30 @@ class DatasetLoader(ABC):
         time_series: TimeSeries
             A TimeSeries object that contains the dataset
         """
-        if not self._is_already_downloaded():
-            if self._metadata.uri.endswith(".zip"):
-                self._download_zip_dataset()
+        destination = self._get_path_dataset()
+        if destination.is_file():
+            try:
+                self._check_dataset_integrity_or_raise(destination)
+            except DatasetLoadingException:
+                logger.warning(
+                    "Replacing dataset cache entry with an invalid checksum."
+                )
             else:
-                self._download_dataset()
-        self._check_dataset_integrity_or_raise()
+                return self._load_from_disk(destination, self._metadata)
 
-        return self._load_from_disk(self._get_path_dataset(), self._metadata)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+            staged = Path(staging, destination.name)
+            if self._metadata.uri.endswith(".zip"):
+                self._download_zip_dataset(staged)
+            else:
+                self._download_dataset(staged)
+            self._check_dataset_integrity_or_raise(staged)
+            staged.replace(destination)
 
-    def _check_dataset_integrity_or_raise(self):
+        return self._load_from_disk(destination, self._metadata)
+
+    def _check_dataset_integrity_or_raise(self, path: Path):
         """
         Ensures that the dataset exists and its MD5 checksum matches the expected hash.
 
@@ -99,20 +113,19 @@ class DatasetLoader(ABC):
         Returns
         -------
         """
-        if not self._is_already_downloaded():
+        if not path.is_file():
             raise DatasetLoadingException(
-                f"Checking md5 checksum of a absent file: {self._get_path_dataset()}"
+                f"Checking md5 checksum of a absent file: {path}"
             )
 
-        with open(self._get_path_dataset(), "rb") as f:
+        with open(path, "rb") as f:
             md5_hash = hashlib.md5(f.read()).hexdigest()
             if md5_hash != self._metadata.hash:
                 raise DatasetLoadingException(
-                    f"Expected hash for {self._get_path_dataset()}: {self._metadata.hash}"
-                    f", got: {md5_hash}"
+                    f"Expected hash for {path}: {self._metadata.hash}, got: {md5_hash}"
                 )
 
-    def _download_dataset(self):
+    def _download_dataset(self, path: Path):
         """
         Downloads the dataset in the root_path directory
 
@@ -128,11 +141,10 @@ class DatasetLoader(ABC):
             logger.warning(
                 "Loading a CSV file does not use the pre_process_zipped_csv_fn"
             )
-        os.makedirs(self._root_path, exist_ok=True)
         try:
             request = requests.get(self._metadata.uri)
             request.raise_for_status()
-            with open(self._get_path_dataset(), "wb") as f:
+            with open(path, "wb") as f:
                 f.write(request.content)
         except Exception as e:
             raise DatasetLoadingException(
@@ -140,13 +152,12 @@ class DatasetLoader(ABC):
             ) from None
 
         if self._metadata.pre_process_csv_fn is not None:
-            self._metadata.pre_process_csv_fn(self._get_path_dataset())
+            self._metadata.pre_process_csv_fn(path)
 
-    def _download_zip_dataset(self):
+    def _download_zip_dataset(self, path: Path):
         if self._metadata.pre_process_csv_fn:
             logger.warning("Loading a ZIP file does not use the pre_process_csv_fn")
 
-        os.makedirs(self._root_path, exist_ok=True)
         try:
             request = requests.get(self._metadata.uri)
             request.raise_for_status()
@@ -155,9 +166,7 @@ class DatasetLoader(ABC):
                 with tempfile.TemporaryDirectory() as td:
                     with zipfile.ZipFile(tf, "r") as zip_ref:
                         zip_ref.extractall(td)
-                        self._metadata.pre_process_zipped_csv_fn(
-                            td, self._get_path_dataset()
-                        )
+                        self._metadata.pre_process_zipped_csv_fn(td, path)
         except Exception as e:
             raise DatasetLoadingException(
                 "Could not download the dataset. Reason: " + e.__repr__()
@@ -187,9 +196,6 @@ class DatasetLoader(ABC):
 
     def _get_path_dataset(self) -> Path:
         return Path(os.path.join(self._root_path, self._metadata.name))
-
-    def _is_already_downloaded(self) -> bool:
-        return os.path.isfile(self._get_path_dataset())
 
     def _format_time_column(self, df):
         df[self._metadata.header_time] = pd.to_datetime(

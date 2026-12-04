@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import tempfile
@@ -217,6 +218,47 @@ class TestDatasetLoader:
             ms = dataset()._to_multi_series(ts)
             assert len(ms) == 5
             assert len(ms[0]) == len(ts.index)
+
+
+@pytest.mark.parametrize("cached", [None, b"old damaged cache"])
+@pytest.mark.parametrize("valid_download", [True, False])
+def test_cache_publishes_verified_download(
+    tmp_path, monkeypatch, cached, valid_download
+):
+    from unittest.mock import Mock
+
+    from requests import Response
+
+    data = b"x\n1\n"
+
+    dataset = DatasetLoaderCSV(
+        DatasetLoaderMetadata(
+            "series.csv",
+            "https://example.org/series.csv",
+            hashlib.md5(data).hexdigest(),
+            None,
+        ),
+        root_path=tmp_path,
+    )
+    target = tmp_path / "series.csv"
+    if cached is not None:
+        target.write_bytes(cached)
+    response = Response()
+    response.status_code = 200
+    response._content = data if valid_download else b"incomplete"
+    response._content_consumed = True
+    get = Mock(return_value=response)
+    monkeypatch.setattr("darts.datasets.dataset_loaders.requests.get", get)
+    if valid_download:
+        assert dataset.load().width == 1
+        assert target.read_bytes() == data
+        dataset.load()
+    else:
+        with pytest.raises(DatasetLoadingException, match="Expected hash"):
+            dataset.load()
+        assert (target.read_bytes() if target.exists() else None) == cached
+    get.assert_called_once()
+    assert set(tmp_path.iterdir()) == ({target} if target.exists() else set())
 
 
 class TestDatasetInputValidation:
