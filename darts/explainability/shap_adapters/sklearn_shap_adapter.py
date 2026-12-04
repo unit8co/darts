@@ -3,12 +3,16 @@ SKLearnModel Adapter for SHAP Explainer
 ---------------------------------------
 """
 
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 import shap
+import sklearn
 
 from darts.explainability.shap_adapters.shap_adapter import (
     MIN_BACKGROUND_SAMPLE,
+    DartsShapExplanation,
     ShapAdapter,
     SHAPMethod,
 )
@@ -84,35 +88,99 @@ class SKLearnShapAdapter(ShapAdapter):
                 **kwargs,
             )
 
-        # per-estimator explainers (MultiOutputMixin)
+        # per-estimator explainers (MultiOutputMixin): one explainer per horizon and likelihood component. Components
+        # of the same target can share an estimator (e.g. all parameters of a gaussian), which is only built once
         likelihood = model.likelihood
         n_params = likelihood.num_parameters if likelihood is not None else 1
         is_quantile_regression = type(likelihood) is QuantileRegression
-
-        # without a quantile container, each estimator natively outputs all likelihood
-        # parameters of its target component, so there is one explainer per target
-        n_estimators = (
-            self.n_targets_likelihood if is_quantile_regression else self.n_targets
-        )
         explainers = {}
+        built: dict[int, shap.Explainer] = {}
         for i in range(self.n):
             explainers[i] = {}
-            for j in range(n_estimators):
-                if is_quantile_regression:
-                    target_dim = j // n_params
-                    quantile = likelihood.quantiles[j % n_params]
-                else:
-                    target_dim = j
-                    quantile = None
-                explainers[i][j] = self._build_explainer_sklearn(
-                    model_sklearn=model.get_estimator(
-                        horizon=i, target_dim=target_dim, quantile=quantile
-                    ),
-                    background_arr=background_arr,
-                    shap_method=shap_method,
-                    **kwargs,
+            for t_idx in range(self.n_targets_likelihood):
+                target_dim, param_idx = divmod(t_idx, n_params)
+                sklearn_estimator = model.get_estimator(
+                    horizon=i,
+                    target_dim=target_dim,
+                    quantile=likelihood.quantiles[param_idx]
+                    if is_quantile_regression
+                    else None,
                 )
+                if id(sklearn_estimator) not in built:
+                    built[id(sklearn_estimator)] = self._build_explainer_sklearn(
+                        model_sklearn=sklearn_estimator,
+                        background_arr=background_arr,
+                        shap_method=shap_method,
+                        **kwargs,
+                    )
+                explainers[i][t_idx] = built[id(sklearn_estimator)]
         return explainers
+
+    def shap_explanations(
+        self,
+        foreground_arr: np.ndarray,
+        foreground_times: pd.Index,
+        horizons: Sequence[int],
+        target_components: Sequence[str],
+        **kwargs,
+    ) -> dict[int, dict[str, DartsShapExplanation]]:
+        if not isinstance(self.explainer, dict):
+            # native multioutput models are explained by the base adapter
+            return super().shap_explanations(
+                foreground_arr=foreground_arr,
+                foreground_times=foreground_times,
+                horizons=horizons,
+                target_components=target_components,
+                **kwargs,
+            )
+
+        # an explainer is run once, even if it is shared by several horizons (e.g. recursive models) or components
+        explained: dict[int, shap.Explanation] = {}
+        explanations = {}
+        for h in horizons:
+            tmp_n = {}
+            for t_idx, t in enumerate(self.target_components_likelihood):
+                if t not in target_components:
+                    continue
+                explainer = self.explainer[h - 1][t_idx]
+                if id(explainer) not in explained:
+                    explained[id(explainer)] = explainer(foreground_arr, **kwargs)
+                explanation = explained[id(explainer)]
+                values, base_values = self._likelihood_output(explanation, t_idx)
+                tmp_n[t] = DartsShapExplanation(
+                    values=values,
+                    data=explanation.data,
+                    base_values=base_values.ravel(),
+                    feature_names=self.feature_names,
+                    time_index=foreground_times,
+                )
+            explanations[h] = tmp_n
+        return explanations
+
+    def _likelihood_output(
+        self, explanation: shap.Explanation, t_idx: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Returns the SHAP values and base values of likelihood component ``t_idx`` from the explanation of its
+        estimator."""
+        likelihood = self.model.likelihood
+        n_params = likelihood.num_parameters if likelihood is not None else 1
+        values, base_values = explanation.values, explanation.base_values
+        # quantile regression estimators (one per quantile) and single-parameter estimators have a single output
+        if n_params == 1 or type(likelihood) is QuantileRegression:
+            return values, base_values
+
+        # the estimator natively outputs all `n_params` parameters of its target component:
+        # `values`: (E, F, n_params); `base_values`: (E, n_params)
+        if values.ndim != 3 or values.shape[-1] != n_params:
+            raise_log(
+                ValueError(
+                    "The SHAP explainer did not return one set of values per likelihood parameter: expected "
+                    f"{n_params} parameters per target component, but got values of shape {values.shape}. Use "
+                    "`shap_method='permutation'` to explain all likelihood parameters."
+                )
+            )
+        param_idx = t_idx % n_params
+        return values[:, :, param_idx], base_values[:, param_idx]
 
     def _build_explainer_sklearn(
         self,
@@ -191,7 +259,7 @@ class SKLearnShapAdapter(ShapAdapter):
             index_complete = index_complete.append(index_i)
 
         if n_samples:
-            X = shap.utils.sample(X, n_samples)
+            X, index_complete = _sample_arrays(X, index_complete, n_samples=n_samples)
 
         return X, index_complete
 
@@ -242,3 +310,24 @@ class SKLearnShapAdapter(ShapAdapter):
                     "with `multi_models=True`."
                 )
             )
+
+
+def _sample_arrays(*arrays, n_samples: int | None = None):
+    """Shuffle arrays in a consistent way.
+
+    Parameters
+    ----------
+    *arrays
+        Sequence of indexable data-structures.
+    n_samples
+        Number of samples to generate. If left to None the arrays are returned as is.
+        If smaller than the length of the first array, returns a subsample of size `n_samples` per array.
+    """
+
+    if n_samples is None:
+        return arrays
+
+    over_count = n_samples >= arrays[0].shape[0]
+    if over_count:
+        return arrays
+    return sklearn.utils.shuffle(*arrays, n_samples=n_samples, random_state=0)
