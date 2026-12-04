@@ -536,10 +536,9 @@ class RestrictedUnpickler(pickle.Unpickler):
         if module == "__builtin__":
             module = "builtins"
         qualname = _normalize_qualname(f"{module}.{name}")
-        if is_allowed_global(
-            qualname=qualname,
-            extra_user_globals=self._extra_user_globals,
-        ):
+        if qualname in self._extra_user_globals:
+            return self._extra_user_globals[qualname]
+        if is_allowed_global(qualname):
             return super().find_class(module, name)
 
         _raise_unsafe_global(qualname)

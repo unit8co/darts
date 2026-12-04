@@ -25,6 +25,12 @@ class _UntrustedClass:
 
 
 class TestSafeGlobals:
+    def test_registered_alias_returns_registered_object(self):
+        from darts.utils.serialization.registry import safe_globals
+
+        with safe_globals([(max, "builtins.min")]):
+            assert restricted_pickle_load(io.BytesIO(pickle.dumps(min))) is max
+
     @pytest.mark.parametrize(
         "global_", ["os.system", "subprocess.Popen", "builtins.eval", "pickle.loads"]
     )
