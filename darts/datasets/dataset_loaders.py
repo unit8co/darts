@@ -5,7 +5,9 @@ Dataset Loader
 
 import hashlib
 import os
+import shutil
 import tempfile
+import time
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -42,6 +44,10 @@ class DatasetLoaderMetadata:
     pre_process_csv_fn: Callable | None = None
     # multivariate
     multivariate: bool | None = None
+    # Resource limits apply to each download and to the selected ZIP members in total.
+    max_download_bytes: int = 1024**3
+    max_extracted_bytes: int = 4 * 1024**3
+    archive_members: tuple[str, ...] | None = None
 
 
 class DatasetLoadingException(BaseException):
@@ -105,11 +111,46 @@ class DatasetLoader(ABC):
             )
 
         with open(path, "rb") as f:
-            md5_hash = hashlib.md5(f.read()).hexdigest()
+            md5_hash = hashlib.file_digest(f, "md5").hexdigest()
             if md5_hash != self._metadata.hash:
                 raise DatasetLoadingException(
                     f"Expected hash for {path}: {self._metadata.hash}, got: {md5_hash}"
                 )
+
+    def _download_to(self, destination):
+        deadline = time.monotonic() + 1800
+        size = 0
+        with requests.get(
+            self._metadata.uri, stream=True, timeout=(10, 60)
+        ) as response:
+            response.raise_for_status()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                size += len(chunk)
+                if size > self._metadata.max_download_bytes:
+                    raise DatasetLoadingException(
+                        "Dataset exceeds the download size limit."
+                    )
+                if time.monotonic() > deadline:
+                    raise DatasetLoadingException(
+                        "Dataset download exceeded the time limit."
+                    )
+                destination.write(chunk)
+
+    def _extract_dataset(self, archive: zipfile.ZipFile, directory: str):
+        members = archive.infolist()
+        if len(members) > 10000:
+            raise DatasetLoadingException("Dataset ZIP contains too many entries.")
+        if self._metadata.archive_members is not None:
+            members = [archive.getinfo(name) for name in self._metadata.archive_members]
+        # ZipExtFile bounds each member's output to its ZipInfo.file_size.
+        if (
+            sum(member.file_size for member in members)
+            > self._metadata.max_extracted_bytes
+        ):
+            raise DatasetLoadingException(
+                "Dataset ZIP exceeds the extracted size limit."
+            )
+        archive.extractall(directory, members=members)
 
     def _download_dataset(self, path: Path):
         """
@@ -129,10 +170,11 @@ class DatasetLoader(ABC):
             )
         os.makedirs(self._root_path, exist_ok=True)
         try:
-            request = requests.get(self._metadata.uri)
-            request.raise_for_status()
-            with open(path, "wb") as f:
-                f.write(request.content)
+            with tempfile.TemporaryFile() as download:
+                self._download_to(download)
+                download.seek(0)
+                with open(path, "wb") as f:
+                    shutil.copyfileobj(download, f)
         except Exception as e:
             raise DatasetLoadingException(
                 "Could not download the dataset. Reason: " + e.__repr__()
@@ -147,13 +189,11 @@ class DatasetLoader(ABC):
 
         os.makedirs(self._root_path, exist_ok=True)
         try:
-            request = requests.get(self._metadata.uri)
-            request.raise_for_status()
             with tempfile.TemporaryFile() as tf:
-                tf.write(request.content)
+                self._download_to(tf)
                 with tempfile.TemporaryDirectory() as td:
                     with zipfile.ZipFile(tf, "r") as zip_ref:
-                        zip_ref.extractall(td)
+                        self._extract_dataset(zip_ref, td)
                         self._metadata.pre_process_zipped_csv_fn(td, path)
         except Exception as e:
             raise DatasetLoadingException(

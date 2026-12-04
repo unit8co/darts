@@ -184,6 +184,7 @@ class TestDatasetLoader:
 
         response = requests.Response()
         response.status_code = 404
+        response.raw = mock.Mock()
         with mock.patch(
             "darts.datasets.dataset_loaders.requests.get", return_value=response
         ):
@@ -223,3 +224,52 @@ class TestDatasetInputValidation:
     def test_uber_invalid_sample_freq(self):
         with pytest.raises(ValueError, match="sample_freq must be one of"):
             UberTLCDataset(sample_freq="weekly")
+
+
+def test_streamed_download_limit(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    dataset = DatasetLoaderCSV(
+        DatasetLoaderMetadata(
+            "small.csv", "https://example.org/data", "", None, max_download_bytes=5
+        ),
+        root_path=tmp_path,
+    )
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.iter_content.return_value = [b"abc", b"def"]
+    monkeypatch.setattr(
+        "darts.datasets.dataset_loaders.requests.get", lambda *args, **kwargs: response
+    )
+    with pytest.raises(DatasetLoadingException, match="download size"):
+        dataset.load()
+    assert not (tmp_path / "small.csv").exists()
+
+
+@pytest.mark.parametrize("limit", [3, 4])
+def test_zip_member_selection_and_limit(tmp_path, limit):
+    import io
+    import zipfile
+
+    dataset = DatasetLoaderCSV(
+        DatasetLoaderMetadata(
+            "small.csv",
+            "https://example.org/data.zip",
+            "",
+            None,
+            archive_members=("selected.csv",),
+            max_extracted_bytes=limit,
+        ),
+        root_path=tmp_path,
+    )
+    with zipfile.ZipFile(io.BytesIO(), "w") as archive:
+        archive.writestr("selected.csv", b"data")
+        archive.writestr("other.csv", b"unused")
+        if limit < 4:
+            with pytest.raises(DatasetLoadingException, match="extracted size"):
+                dataset._extract_dataset(archive, str(tmp_path))
+            assert not list(tmp_path.iterdir())
+        else:
+            dataset._extract_dataset(archive, str(tmp_path))
+            assert (tmp_path / "selected.csv").read_bytes() == b"data"
+            assert not (tmp_path / "other.csv").exists()
