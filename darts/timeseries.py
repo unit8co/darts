@@ -48,6 +48,7 @@ import pickle
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from inspect import signature
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -1055,84 +1056,91 @@ class TimeSeries:
             + extract_metadata_cols
         ]
 
-        groups = df.group_by(group_cols[0] if len(group_cols) == 1 else group_cols)
+        from joblib import effective_n_jobs
+
+        n_workers = effective_n_jobs(n_jobs)
+
+        if time_col is None:
+            time_index = nw.maybe_get_index(df)
+            if time_index is None or not (
+                isinstance(time_index, TimeIndex)
+                or pd.api.types.is_integer_dtype(time_index.dtype)
+            ):
+                raise_log(
+                    ValueError(
+                        "If time_col is not specified, the DataFrame must be indexed either with "
+                        "a DatetimeIndex, a RangeIndex, or an integer Index that can be converted into a RangeIndex"
+                    ),
+                )
 
         # not all backends maintain the order when grouping; need to sort the groups in the end for reproducibility
         unique_groups = df[group_cols].unique().sort(by=group_cols).to_numpy()
         sorted_group_idx = {
             tuple(group_): idx for idx, group_ in enumerate(unique_groups)
         }
+        n_groups = len(sorted_group_idx)
+        if n_groups == 0:
+            return []
 
-        # build progress bar for iterator
-        iterator = _build_tqdm_iterator(
-            groups,
-            verbose=verbose,
-            total=len(unique_groups),
-            desc="Creating TimeSeries",
+        static_keep_idx = [
+            idx for idx in range(len(group_cols)) if idx not in drop_group_col_idx
+        ]
+        n_chunks = min(n_groups, n_workers * 4) if n_workers > 1 else 1
+        config = _GroupExtractionConfig(
+            cls=cls,
+            time_col=None if df.implementation.is_pandas() else time_col,
+            group_cols=group_cols,
+            static_cols=static_cols,
+            metadata_cols=metadata_cols,
+            extract_value_cols=extract_value_cols,
+            value_cols_idx=pd.Index(extract_value_cols),
+            static_keep_idx=static_keep_idx,
+            static_cov_cols_idx=(
+                pd.Index(extract_static_cov_cols) if extract_static_cov_cols else None
+            ),
+            fill_missing_dates=fill_missing_dates,
+            freq=freq,
+            fillna_value=fillna_value,
+            copy=copy,
         )
 
-        def from_group(static_cov_vals, group):
-            static_cov_vals = (
-                (static_cov_vals,)
-                if not isinstance(static_cov_vals, tuple)
-                else static_cov_vals
+        if df.implementation.is_pandas():
+            chunks = _split_pandas_group_chunks(df.to_native(), group_cols, n_chunks)
+            worker_fn = _process_pandas_group_chunk
+        elif df.implementation.is_polars():
+            chunks = _split_polars_group_chunks(df.to_native(), group_cols, n_chunks)
+            worker_fn = _process_polars_group_chunk
+        else:
+            groups = df.group_by(group_cols[0] if len(group_cols) == 1 else group_cols)
+            chunks = _batch_narwhals_groups(groups, n_groups, n_chunks)
+            worker_fn = _process_narwhals_group_chunk
+
+        if n_workers <= 1:
+            # Avoid joblib task dispatch overhead for single-process execution
+            nested_groups = [
+                worker_fn(chunks[0], config, verbose=verbose, total_groups=n_groups)
+            ]
+        else:
+            iterator = _build_tqdm_iterator(
+                ((chunk,) for chunk in chunks),
+                verbose=verbose,
+                total=len(chunks),
+                desc="Creating TimeSeries",
             )
-            group_idx = static_cov_vals
-            # optionally, exclude group columns from static covariates
-            if drop_group_col_idx:
-                if len(drop_group_col_idx) == len(group_cols):
-                    static_cov_vals = tuple()
-                else:
-                    static_cov_vals = tuple(
-                        val
-                        for idx, val in enumerate(static_cov_vals)
-                        if idx not in drop_group_col_idx
-                    )
-
-            if static_cols:
-                # use first value as static covariate (assume only one unique per group)
-                static_cov_vals += group[static_cols].row(0)
-
-            metadata = None
-            if metadata_cols:
-                # use first value as metadata (assume only one unique per group)
-                metadata = {
-                    col: val
-                    for col, val in zip(metadata_cols, group[metadata_cols].row(0))
-                }
-
-            return (
-                group_idx,
-                cls.from_dataframe(
-                    df=group,
-                    time_col=time_col,
-                    value_cols=extract_value_cols,
-                    fill_missing_dates=fill_missing_dates,
-                    freq=freq,
-                    fillna_value=fillna_value,
-                    static_covariates=(
-                        pd.DataFrame([static_cov_vals], columns=extract_static_cov_cols)
-                        if extract_static_cov_cols
-                        else None
-                    ),
-                    metadata=metadata,
-                    copy=copy,
-                ),
+            nested_groups = _parallel_apply(
+                iterator,
+                worker_fn,
+                n_jobs,
+                fn_args=(),
+                fn_kwargs={"config": config},
             )
-
-        series_groups = _parallel_apply(
-            iterator,
-            from_group,
-            n_jobs,
-            fn_args=dict(),
-            fn_kwargs=dict(),
-        )
 
         # re-order series to get reproducible results
-        series = [None] * len(sorted_group_idx)
-        for group_i, series_group in series_groups:
-            series[sorted_group_idx[group_i]] = series_group
-        return series
+        series: list[Self | None] = [None] * n_groups
+        for chunk_results in nested_groups:
+            for group_i, series_group in chunk_results:
+                series[sorted_group_idx[group_i]] = series_group
+        return series  # type: ignore[return-value]
 
     @classmethod
     def from_series(
@@ -6389,3 +6397,253 @@ def _clean_components(components: pd.Index) -> pd.Index:
 def _is_xarray(obj) -> bool:
     """Check if *obj* is an xarray type without importing xarray."""
     return type(obj).__module__.startswith("xarray")
+
+
+@dataclass(frozen=True)
+class _GroupExtractionConfig:
+    """Shared invariant parameters for `TimeSeries.from_group_dataframe()` chunk workers."""
+
+    cls: type[TimeSeries]
+    time_col: str | None
+    group_cols: list[str]
+    static_cols: list[str]
+    metadata_cols: list[str]
+    extract_value_cols: list[str]
+    value_cols_idx: pd.Index
+    static_keep_idx: list[int]
+    static_cov_cols_idx: pd.Index | None
+    fill_missing_dates: bool | None
+    freq: IntoFrequency | None
+    fillna_value: float | None
+    copy: bool
+
+
+def _series_from_group_slice(
+    config: _GroupExtractionConfig,
+    times: TimeIndex | pd.Index,
+    values: np.ndarray,
+    group_key: tuple,
+    static_extra_vals: tuple,
+    metadata_vals: tuple,
+) -> tuple[tuple, TimeSeries]:
+    """Construct a `(group_key, TimeSeries)` pair from pre-extracted group arrays."""
+    if config.static_cov_cols_idx is not None:
+        if len(config.static_keep_idx) == len(group_key):
+            kept_group_vals = group_key
+        elif config.static_keep_idx:
+            kept_group_vals = tuple(group_key[idx] for idx in config.static_keep_idx)
+        else:
+            kept_group_vals = ()
+        static_cov_vals = kept_group_vals + static_extra_vals
+        static_covariates = pd.DataFrame(
+            [static_cov_vals], columns=config.static_cov_cols_idx
+        )
+    else:
+        static_covariates = None
+
+    metadata = (
+        dict(zip(config.metadata_cols, metadata_vals)) if config.metadata_cols else None
+    )
+
+    ts = config.cls(
+        times=times,
+        values=values,
+        fill_missing_dates=config.fill_missing_dates,
+        freq=config.freq,
+        components=config.value_cols_idx.copy(),
+        fillna_value=config.fillna_value,
+        static_covariates=static_covariates,
+        metadata=metadata,
+        copy=config.copy,
+    )
+    return group_key, ts
+
+
+def _split_pandas_group_chunks(
+    df_pd: pd.DataFrame, group_cols: list[str], n_chunks: int
+) -> list[pd.DataFrame]:
+    """Partition a pandas DataFrame into `n_chunks` group-disjoint chunks while preserving its index."""
+    if n_chunks <= 1:
+        return [df_pd]
+
+    g_codes = df_pd.groupby(group_cols, sort=False, dropna=False).ngroup().to_numpy()
+    n_groups = int(g_codes.max()) + 1
+    n_chunks = min(n_chunks, n_groups)
+    if n_chunks <= 1:
+        return [df_pd]
+
+    chunk_ids = (g_codes * n_chunks) // n_groups
+    order = np.argsort(chunk_ids, kind="stable")
+    counts = np.bincount(chunk_ids, minlength=n_chunks)
+    offsets = np.cumsum(counts) - counts
+    return [
+        df_pd.iloc[order[offsets[i] : offsets[i] + counts[i]]]
+        for i in range(n_chunks)
+        if counts[i] > 0
+    ]
+
+
+def _process_pandas_group_chunk(
+    chunk_df: pd.DataFrame,
+    config: _GroupExtractionConfig,
+    verbose: bool | None = False,
+    total_groups: int | None = None,
+) -> list[tuple[tuple, TimeSeries]]:
+    """Build TimeSeries for all groups in a pandas DataFrame chunk without inner DataFrame slicing."""
+    idx_all = chunk_df.index
+    values_all = chunk_df[config.extract_value_cols].to_numpy()
+    static_lists = [chunk_df[col].tolist() for col in config.static_cols]
+    metadata_lists = [chunk_df[col].tolist() for col in config.metadata_cols]
+    group_indices = chunk_df.groupby(
+        config.group_cols, sort=False, dropna=False
+    ).indices
+    single_group_col = len(config.group_cols) == 1
+
+    items = (
+        _build_tqdm_iterator(
+            group_indices.items(),
+            verbose=verbose,
+            total=total_groups,
+            desc="Creating TimeSeries",
+        )
+        if total_groups is not None
+        else group_indices.items()
+    )
+
+    results = []
+    for raw_key, pos in items:
+        group_key = (raw_key,) if single_group_col else raw_key
+        first_pos = int(pos[0])
+        static_extra_vals = tuple(col[first_pos] for col in static_lists)
+        metadata_vals = tuple(col[first_pos] for col in metadata_lists)
+        results.append(
+            _series_from_group_slice(
+                config=config,
+                times=idx_all[pos],
+                values=values_all[pos],
+                group_key=group_key,
+                static_extra_vals=static_extra_vals,
+                metadata_vals=metadata_vals,
+            )
+        )
+    return results
+
+
+def _split_polars_group_chunks(
+    df_pl, group_cols: list[str], n_chunks: int
+) -> list[tuple[Any, list[int]]]:
+    """Partition a polars DataFrame into `(chunk_df, group_lengths)` batches with contiguous groups."""
+    import polars as pl
+
+    parts = df_pl.partition_by(group_cols, maintain_order=True, as_dict=False)
+    n_groups = len(parts)
+    if n_chunks <= 1 or n_groups <= 1:
+        chunk_df = parts[0] if n_groups == 1 else pl.concat(parts)
+        return [(chunk_df, [len(p) for p in parts])]
+
+    n_chunks = min(n_chunks, n_groups)
+    batch_size = (n_groups + n_chunks - 1) // n_chunks
+    chunks = []
+    for i in range(0, n_groups, batch_size):
+        batch = parts[i : i + batch_size]
+        chunk_df = batch[0] if len(batch) == 1 else pl.concat(batch)
+        chunks.append((chunk_df, [len(p) for p in batch]))
+    return chunks
+
+
+def _process_polars_group_chunk(
+    chunk_task: tuple[Any, list[int]],
+    config: _GroupExtractionConfig,
+    verbose: bool | None = False,
+    total_groups: int | None = None,
+) -> list[tuple[tuple, TimeSeries]]:
+    """Build TimeSeries for a chunk of contiguous polars groups."""
+    chunk_df, group_lengths = chunk_task
+    assert config.time_col is not None
+    times_all = dataframe_col_to_time_index(nw.from_native(chunk_df), config.time_col)
+    values_all = chunk_df.select(config.extract_value_cols).to_numpy()
+    group_lists = [chunk_df[col].to_list() for col in config.group_cols]
+    static_lists = [chunk_df[col].to_list() for col in config.static_cols]
+    metadata_lists = [chunk_df[col].to_list() for col in config.metadata_cols]
+
+    lengths_iter = (
+        _build_tqdm_iterator(
+            group_lengths,
+            verbose=verbose,
+            total=total_groups,
+            desc="Creating TimeSeries",
+        )
+        if total_groups is not None
+        else group_lengths
+    )
+
+    results = []
+    offset = 0
+    for length in lengths_iter:
+        sl = slice(offset, offset + length)
+        group_key = tuple(col[offset] for col in group_lists)
+        static_extra_vals = tuple(col[offset] for col in static_lists)
+        metadata_vals = tuple(col[offset] for col in metadata_lists)
+        results.append(
+            _series_from_group_slice(
+                config=config,
+                times=times_all[sl],
+                values=values_all[sl],
+                group_key=group_key,
+                static_extra_vals=static_extra_vals,
+                metadata_vals=metadata_vals,
+            )
+        )
+        offset += length
+    return results
+
+
+def _batch_narwhals_groups(
+    groups, n_groups: int, n_chunks: int
+) -> list[list[tuple[Any, nw.DataFrame]]]:
+    """Batch Narwhals group_by items into `n_chunks` chunks for generic backends."""
+    if n_chunks <= 1:
+        return [list(groups)]
+    batch_size = (n_groups + n_chunks - 1) // n_chunks
+    iterator = iter(groups)
+    batches = []
+    while batch := list(itertools.islice(iterator, batch_size)):
+        batches.append(batch)
+    return batches
+
+
+def _process_narwhals_group_chunk(
+    batch: list[tuple[Any, nw.DataFrame]],
+    config: _GroupExtractionConfig,
+    verbose: bool | None = False,
+    total_groups: int | None = None,
+) -> list[tuple[tuple, TimeSeries]]:
+    """Build TimeSeries for a batch of `(key, group_df)` pairs from any eager Narwhals backend."""
+    assert config.time_col is not None
+    single_group_col = len(config.group_cols) == 1
+    items = (
+        _build_tqdm_iterator(
+            batch,
+            verbose=verbose,
+            total=total_groups,
+            desc="Creating TimeSeries",
+        )
+        if total_groups is not None
+        else batch
+    )
+    results = []
+    for raw_key, group in items:
+        group_key = (raw_key,) if single_group_col else raw_key
+        static_extra_vals = tuple(group.item(0, col) for col in config.static_cols)
+        metadata_vals = tuple(group.item(0, col) for col in config.metadata_cols)
+        results.append(
+            _series_from_group_slice(
+                config=config,
+                times=dataframe_col_to_time_index(group, config.time_col),
+                values=group[config.extract_value_cols].to_numpy(),
+                group_key=group_key,
+                static_extra_vals=static_extra_vals,
+                metadata_vals=metadata_vals,
+            )
+        )
+    return results

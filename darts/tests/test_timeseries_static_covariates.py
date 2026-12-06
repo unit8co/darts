@@ -37,7 +37,8 @@ def setup_test_case():
     n_groups = 5
     len_ts = 10
     times = (
-        pd.concat(
+        pd
+        .concat(
             [
                 pd.DataFrame(
                     generate_index(start=pd.Timestamp(2010, 1, 1), length=len_ts)
@@ -738,6 +739,127 @@ class TestTimeSeriesStaticCovariate:
                 in caplog.text
             )
         caplog.clear()
+
+    @pytest.mark.parametrize(
+        "backend,group_cols",
+        param_product(TEST_BACKENDS, [["st1"], ["st1", "st2"]]),
+    )
+    def test_from_group_dataframe_parallel_equivalence(self, backend, group_cols):
+        """Parallel chunked `from_group_dataframe` matches sequential output across backends."""
+        n_groups = 12
+        half_len = 3
+        len_ts = half_len * 2
+        times = generate_index(start=pd.Timestamp(2020, 1, 1), length=len_ts).tolist()
+        df_pd = pd.DataFrame({
+            "st1": np.repeat(np.arange(n_groups), len_ts),
+            "st2": np.tile(
+                np.concatenate([
+                    np.zeros(half_len, dtype=int),
+                    np.ones(half_len, dtype=int),
+                ]),
+                n_groups,
+            ),
+            "times": times * n_groups,
+            "a": np.arange(n_groups * len_ts, dtype=float),
+            "b": np.arange(n_groups * len_ts, dtype=float) * 2.0,
+            "constant": np.repeat(np.arange(n_groups) + 10, len_ts),
+        })
+        # Reverse row order within groups to verify stable first-row extraction and sorting
+        df_pd = df_pd.iloc[::-1].reset_index(drop=True)
+        df = self.pd_to_backend(df_pd, backend)
+
+        common_kwargs = dict(
+            group_cols=group_cols,
+            time_col="times",
+            value_cols=["a", "b"],
+            static_cols="constant",
+            metadata_cols=["st1", "constant"],
+            drop_group_cols=["st1"],
+        )
+        res_seq = TimeSeries.from_group_dataframe(df=df, n_jobs=1, **common_kwargs)
+        res_two = TimeSeries.from_group_dataframe(df=df, n_jobs=2, **common_kwargs)
+        res_all = TimeSeries.from_group_dataframe(df=df, n_jobs=-1, **common_kwargs)
+        res_verbose = TimeSeries.from_group_dataframe(
+            df=df, n_jobs=2, verbose=True, **common_kwargs
+        )
+
+        assert res_seq == res_two == res_all == res_verbose
+        assert len(res_seq) == (n_groups if group_cols == ["st1"] else n_groups * 2)
+
+        if backend == "pandas":
+            df_idx = df_pd.set_index("times")
+            idx_seq = TimeSeries.from_group_dataframe(
+                df=df_idx,
+                group_cols=group_cols,
+                value_cols=["a", "b"],
+                static_cols="constant",
+                n_jobs=1,
+            )
+            idx_par = TimeSeries.from_group_dataframe(
+                df=df_idx,
+                group_cols=group_cols,
+                value_cols=["a", "b"],
+                static_cols="constant",
+                n_jobs=2,
+            )
+            assert idx_seq == idx_par
+
+    @pytest.mark.parametrize("backend", TEST_BACKENDS)
+    def test_from_group_dataframe_edge_cases(self, backend):
+        df = self.pd_to_backend(self.df_long_multi, backend)
+        empty_df = self.pd_to_backend(self.df_long_multi.iloc[:0], backend)
+
+        assert (
+            TimeSeries.from_group_dataframe(
+                df=empty_df, group_cols="st1", time_col="times", n_jobs=1
+            )
+            == []
+        )
+        assert (
+            TimeSeries.from_group_dataframe(
+                df=empty_df, group_cols="st1", time_col="times", n_jobs=2
+            )
+            == []
+        )
+
+        with pytest.raises(ValueError):
+            TimeSeries.from_group_dataframe(
+                df=df, group_cols="st1", time_col="times", n_jobs=0
+            )
+
+        if backend == "pandas":
+            bad_idx_df = self.df_long_uni.copy()
+            bad_idx_df.index = [f"row_{i}" for i in range(len(bad_idx_df))]
+            with pytest.raises(
+                ValueError, match="If time_col is not specified, the DataFrame must"
+            ):
+                TimeSeries.from_group_dataframe(df=bad_idx_df, group_cols="st1")
+
+    def test_from_group_dataframe_narwhals_generic_backend(self):
+        pa = pytest.importorskip("pyarrow")
+        df_pa = pa.Table.from_pandas(self.df_long_multi)
+        seq = TimeSeries.from_group_dataframe(
+            df=df_pa,
+            group_cols=["st1", "st2"],
+            time_col="times",
+            value_cols=["a", "b"],
+            static_cols="constant",
+            metadata_cols=["st1", "constant"],
+            drop_group_cols="st1",
+            n_jobs=1,
+        )
+        par = TimeSeries.from_group_dataframe(
+            df=df_pa,
+            group_cols=["st1", "st2"],
+            time_col="times",
+            value_cols=["a", "b"],
+            static_cols="constant",
+            metadata_cols=["st1", "constant"],
+            drop_group_cols="st1",
+            n_jobs=2,
+        )
+        assert seq == par
+        assert len(seq) == self.n_groups * 2
 
     def test_with_static_covariates_univariate(self):
         ts = linear_timeseries(length=10)
