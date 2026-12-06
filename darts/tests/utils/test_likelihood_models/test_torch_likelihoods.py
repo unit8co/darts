@@ -250,6 +250,25 @@ class TestTorchLikelihoodModel:
         assert torch.isfinite(model_output.grad).all()
         assert torch.isfinite(likelihood.sample(model_output.detach())).all()
 
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize(
+        "raw_lambda,raw_k", [(-1000.0, 1.0), (1.0, -1000.0), (-1000.0, -1000.0)]
+    )
+    def test_weibull_softplus_underflow(self, dtype, raw_lambda, raw_k):
+        # softplus underflows to 0 for raw outputs this negative; the loss must not raise or become NaN
+        likelihood = WeibullLikelihood()
+        model_output = torch.tensor([raw_lambda, raw_k], dtype=dtype).repeat(1, 3, 1, 1)
+        model_output.requires_grad_()
+        target = torch.tensor([0.5, 1.0, 3.0], dtype=dtype).reshape(1, 3, 1)
+
+        lmbda, k = likelihood._params_from_output(model_output)
+        assert torch.all(lmbda > 0) and torch.all(k > 0)
+
+        loss = likelihood.compute_loss(model_output, target, None)
+        loss.backward()
+        assert not torch.isnan(loss)
+        assert not torch.isnan(model_output.grad).any()
+
 
 class TestTorchLikelihoodInputValidation:
     def test_gaussian_negative_prior_mu(self):
