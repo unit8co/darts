@@ -572,3 +572,70 @@ class TestStepwiseFutureLagsModels:
         pred = ensemble.predict(OCL)
         assert len(pred) == OCL
         assert np.all(np.isfinite(pred.values()))
+
+    @pytest.mark.parametrize("forecast_horizon", [2, OCL, OCL + 1, OCL + 3])
+    @pytest.mark.parametrize("stride", [1, 3])
+    @pytest.mark.parametrize("multi_models", [True, False])
+    def test_optimized_historical_forecasts_equals_loop(
+        self, forecast_horizon, stride, multi_models
+    ):
+        target, future = _make_data(n_target=80, margin=24, multivariate=True)
+        model = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise={"fc0": True},
+            output_chunk_length=OCL,
+            multi_models=multi_models,
+        )
+        model.fit(target, future_covariates=future)
+
+        hf_opt = model.historical_forecasts(
+            series=target,
+            future_covariates=future,
+            start=0.7,
+            forecast_horizon=forecast_horizon,
+            stride=stride,
+            retrain=False,
+            last_points_only=False,
+            enable_optimization=True,
+        )
+        hf_loop = model.historical_forecasts(
+            series=target,
+            future_covariates=future,
+            start=0.7,
+            forecast_horizon=forecast_horizon,
+            stride=stride,
+            retrain=False,
+            last_points_only=False,
+            enable_optimization=False,
+        )
+        assert len(hf_opt) == len(hf_loop)
+        for ts_opt, ts_loop in zip(hf_opt, hf_loop):
+            assert ts_opt.time_index.equals(ts_loop.time_index)
+            np.testing.assert_allclose(ts_opt.values(), ts_loop.values(), atol=1e-10)
+
+    def test_shap_explainer_rejects_stepwise(self):
+        from darts.explainability import ShapExplainer
+
+        target, future = _make_data(n_target=40, margin=12)
+        model = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=OCL,
+        )
+        model.fit(target, future_covariates=future)
+
+        with pytest.raises(ValueError, match="ShapExplainer does not support"):
+            ShapExplainer(model)
+
+        # With output_chunk_length=1 step-wise has no effect, so ShapExplainer is allowed
+        model_ocl1 = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=1,
+        )
+        model_ocl1.fit(target, future_covariates=future)
+        explainer = ShapExplainer(model_ocl1)
+        assert explainer is not None
