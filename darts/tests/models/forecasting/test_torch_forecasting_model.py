@@ -211,6 +211,38 @@ class TestTorchForecastingModel:
         assert params_old.keys() == params_new.keys()
         assert all([params_old[k] == params_new[k] for k in params_old])
 
+    @pytest.mark.parametrize("with_validation", [True, False])
+    def test_tensorboard_hparams_validation_metrics(self, tmp_path, with_validation):
+        series = TimeSeries.from_values(np.linspace(0, 1, 20, dtype=np.float32))
+        model = NBEATSModel(
+            input_chunk_length=4,
+            output_chunk_length=2,
+            **nbeats_light_kwargs,
+            n_epochs=2,
+            batch_size=4,
+            random_state=42,
+            torch_metrics=MetricCollection([MeanAbsoluteError()]),
+            log_tensorboard=True,
+            work_dir=str(tmp_path),
+            pl_trainer_kwargs={
+                **tfm_kwargs["pl_trainer_kwargs"],
+                "log_every_n_steps": 1,
+            },
+        )
+        logger = model.trainer_params["logger"]
+        with patch.object(
+            logger, "log_hyperparams", wraps=logger.log_hyperparams
+        ) as log_hyperparams:
+            model.fit(series, val_series=series if with_validation else None)
+
+        assert log_hyperparams.call_count == (2 if with_validation else 1)
+        if with_validation:
+            callback_metrics = model.trainer.callback_metrics
+            assert log_hyperparams.call_args.args[1] == {
+                f"hp/{name}": callback_metrics[name].item()
+                for name in ("val_loss", "val_MeanAbsoluteError")
+            }
+
     @patch(
         "darts.models.forecasting.torch_forecasting_model.TorchForecastingModel.save"
     )
