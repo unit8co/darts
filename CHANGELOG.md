@@ -71,6 +71,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 - Fixed `darts.ad.utils.eval_metric_from_scores()` and `eval_metric_from_binary_prediction()` not detecting when the predicted and actual anomaly series have no overlapping time steps, which resulted in a misleading error. A clear `ValueError` is now raised. [#3399](https://github.com/unit8co/darts/pull/3399) by [Geovanny Basantes](https://github.com/COMPUMAX-EC).
 - Fixed some typos and docstrings for data transformers. [#3330](https://github.com/unit8co/darts/pull/3330) by [GolemCode](https://github.com/GolemCode).
 - Fixed `RegressionEnsembleModel` failing when `regression_train_samples_reduction` was set to a float (quantile) and `forecasting_models` contained a mixture of probabilistic and deterministic models. [#3356](https://github.com/unit8co/darts/pull/3356) by [Parth Kale](https://github.com/parthkale275).
+- Fixed a bug in `historical_forecasts()` where using `data_transformers` for `future_covariates` raised a `TypeError` with models that do not use future covariates. [#3355](https://github.com/unit8co/darts/issues/3355) by [Kamilia-Bennis](https://github.com/Kamilia-Bennis).
 
 **Dependencies**
 

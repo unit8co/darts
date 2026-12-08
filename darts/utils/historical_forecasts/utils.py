@@ -1419,7 +1419,7 @@ def _apply_data_transformers(
     past_covariates: Sequence[TimeSeries] | None,
     future_covariates: Sequence[TimeSeries] | None,
     data_transformers: dict[str, Pipeline],
-    max_future_cov_lag: int,
+    max_future_cov_lag: int | None,
     fit_transformers: bool,
 ) -> tuple[
     Sequence[TimeSeries],
@@ -1459,10 +1459,16 @@ def _apply_data_transformers(
                     # information is known until the end of the target series
                     tmp_ts = [ts_.drop_after(series_end, keep_point=True) for ts_ in ts]
                 elif ts_type == "future_covariates":
-                    # information is known until `max_future_cov_lag` steps after the end of the target series
+                    # information is known until `max_future_cov_lag` steps after the end of the target series;
+                    # `max_future_cov_lag` is `None` if the model does not use future covariates
+                    n_future_steps = (
+                        0
+                        if max_future_cov_lag is None
+                        else max(0, max_future_cov_lag + 1)
+                    )
                     tmp_ts = [
                         ts_.drop_after(
-                            series_end + max(0, max_future_cov_lag + 1) * freq,
+                            series_end + n_future_steps * freq,
                             keep_point=True,
                         )
                         for ts_ in ts
