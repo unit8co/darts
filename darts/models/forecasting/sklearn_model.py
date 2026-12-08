@@ -216,6 +216,16 @@ class SKLearnModel(GlobalForecastingModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
+            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
+            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
+            component names and the values are booleans; unspecified components default to ``False`` (or to the
+            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
+            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
+            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
+            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
+            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
@@ -450,6 +460,12 @@ class SKLearnModel(GlobalForecastingModel):
 
         If the (quantile) model supports multi-output natively, it will return the model that can predict the entire
         horizon and all target components jointly.
+
+        .. note::
+            With step-wise `future_covariates` lags (``lags_future_covariates_stepwise``), each horizon is trained
+            on its own features array: the estimator returned for ``horizon`` reads the flagged components
+            ``horizon + lag`` steps after the first predicted step, although ``lagged_feature_names`` (and
+            estimator feature importances aligned with it) only shows the base ``lag``.
 
         .. note::
             Internally, estimators are grouped by ``output_chunk_length`` position, then by target component. For
@@ -1518,6 +1534,16 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             categorical.
         random_state
             Controls the randomness for reproducible forecasting.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
+            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
+            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
+            component names and the values are booleans; unspecified components default to ``False`` (or to the
+            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
+            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
+            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
+            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
+            estimator predicting horizon ``h``. Default: ``False``.
         """
         super().__init__(
             lags=lags,
@@ -1841,6 +1867,16 @@ class RegressionModel(SKLearnModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
+            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
+            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
+            component names and the values are booleans; unspecified components default to ``False`` (or to the
+            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
+            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
+            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
+            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
+            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
@@ -2098,6 +2134,16 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
+            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
+            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
+            component names and the values are booleans; unspecified components default to ``False`` (or to the
+            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
+            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
+            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
+            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
+            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
