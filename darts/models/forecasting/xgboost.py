@@ -27,7 +27,11 @@ from darts.models.forecasting.sklearn_model import (
     _ClassifierMixin,
 )
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import _get_likelihood
 
@@ -66,6 +70,7 @@ class XGBModel(SKLearnModel):
         random_state: int | None = None,
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """XGBoost Model
@@ -222,6 +227,7 @@ class XGBModel(SKLearnModel):
             model=self._create_model(**self.kwargs),
             use_static_covariates=use_static_covariates,
             random_state=random_state,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
     @staticmethod
@@ -372,6 +378,7 @@ class XGBClassifierModel(_ClassifierMixin, XGBModel):
         random_state: int | None = None,
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """XGBoost Model for classification forecasting
@@ -515,6 +522,7 @@ class XGBClassifierModel(_ClassifierMixin, XGBModel):
             random_state=random_state,
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             **kwargs,
         )
 

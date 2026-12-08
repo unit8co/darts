@@ -28,7 +28,11 @@ from darts.models.forecasting.sklearn_model import (
     _ClassifierMixin,
 )
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import _get_likelihood
 from darts.utils.multioutput import MultiOutputMixin
@@ -51,6 +55,7 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """LGBM Model
@@ -220,6 +225,7 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
             random_state=random_state,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
     @staticmethod
@@ -394,6 +400,7 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """LGBM Model for classification forecasting
@@ -555,6 +562,7 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
             categorical_past_covariates=categorical_past_covariates,
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             **kwargs,
         )
 

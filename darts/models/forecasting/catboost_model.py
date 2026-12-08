@@ -22,6 +22,7 @@ https://github.com/unit8co/darts/blob/master/INSTALL.md
 """
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -35,13 +36,22 @@ from darts.models.forecasting.sklearn_model import (
     _ClassifierMixin,
 )
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import (
     MultiQuantileRegression,
     QuantileRegression,
     _get_likelihood,
 )
+
+
+def _to_catboost_df(arr: np.ndarray, cat_dtypes: dict[int, type]) -> pd.DataFrame:
+    return pd.DataFrame(arr).astype(cat_dtypes)
 
 
 class CatBoostModel(SKLearnModelWithCategoricalFeatures):
@@ -61,6 +71,7 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """CatBoost Model
@@ -238,6 +249,7 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
             random_state=random_state,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
         # if no loss provided, get the default loss from the model
@@ -449,9 +461,14 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         """
         samples, labels = super()._format_samples(samples, labels=labels)
         if len(self._categorical_indices) != 0:
-            # transform into pandas df and cast categorical columns to int
-            samples = pd.DataFrame(samples)
-            samples = samples.astype({col: int for col in self._categorical_indices})
+            cat_dtypes = {col: int for col in self._categorical_indices}
+            if isinstance(samples, _StepwiseFeatureMatrix):
+                samples = samples.with_format_fn(
+                    partial(_to_catboost_df, cat_dtypes=cat_dtypes)
+                )
+            else:
+                # transform into pandas df and cast categorical columns to int
+                samples = _to_catboost_df(samples, cat_dtypes=cat_dtypes)
         return samples, labels
 
 
@@ -471,6 +488,7 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """CatBoost Model for classification forecasting
@@ -631,6 +649,7 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
             categorical_past_covariates=categorical_past_covariates,
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             **kwargs,
         )
 

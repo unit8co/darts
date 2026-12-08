@@ -234,7 +234,9 @@ class RegressionEnsembleModel(EnsembleModel):
             )
         min_lag, max_lag = 0, regression_model.output_chunk_length - 1
         # adjust model lags by `output_chunk_shift` to get original lags
-        lags_observed = [lag - output_chunk_shift for lag in future_lags.extreme_lags]
+        lags_observed = [
+            lag - output_chunk_shift for lag in tabularizer.extreme_lags(FUTURE_COV)
+        ]
         if any([not (min_lag <= lag <= max_lag) for lag in lags_observed]):
             raise_log(
                 ValueError(

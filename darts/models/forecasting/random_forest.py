@@ -21,7 +21,11 @@ from darts.logging import get_logger, raise_deprecation_warning
 from darts.models.forecasting.sklearn_model import (
     SKLearnModel,
 )
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 
 logger = get_logger(__name__)
 
@@ -40,6 +44,7 @@ class RandomForestModel(SKLearnModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """Random Forest Model
@@ -180,6 +185,7 @@ class RandomForestModel(SKLearnModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -204,6 +210,7 @@ class RandomForest(RandomForestModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """Random Forest Model
@@ -343,6 +350,7 @@ class RandomForest(RandomForestModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,

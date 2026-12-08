@@ -17,7 +17,11 @@ from darts.logging import get_logger
 from darts.models.forecasting.sklearn_model import (
     SKLearnModel,
 )
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import (
     _get_likelihood,
@@ -41,6 +45,7 @@ class LinearRegressionModel(SKLearnModel):
         random_state: int | None = None,
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """Linear regression model.
@@ -216,6 +221,7 @@ class LinearRegressionModel(SKLearnModel):
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
             random_state=random_state,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
     def _estimator_for_quantile(self, quantile: float):
