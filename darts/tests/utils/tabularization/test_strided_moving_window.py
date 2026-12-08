@@ -3,7 +3,9 @@ from itertools import product
 import numpy as np
 import pytest
 
-from darts.utils.data.tabularization import strided_moving_window
+from darts.utils.data.tabularization.tabularization import (
+    _strided_moving_window as strided_moving_window,
+)
 
 
 class TestStridedMovingWindow:

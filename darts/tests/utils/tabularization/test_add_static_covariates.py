@@ -4,7 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from darts.utils.data.tabularization import add_static_covariates_to_lagged_data
+from darts import TimeSeries
+from darts.tests.parametrize_helpers import param_product
+from darts.utils.data.tabularization import Tabularizer
+from darts.utils.data.tabularization.tabularization import (
+    _add_static_covariates_to_lagged_data,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 
 
@@ -20,167 +25,107 @@ class TestAddStaticToLaggedData:
     )
     features = np.empty(shape=(len(series), 2))
 
-    def test_add_static_covs_train(self):
+    def _config(self, series, **kwargs):
+        return Tabularizer(lags=1, **kwargs).fit(series)
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            [
+                (tuple(), False, None),
+                (tuple(), True, None),
+                ((1, 2), False, None),
+                ((1, 2), True, (1, 2)),
+                ((2, 1), False, None),
+                ((2, 1), True, (2, 1)),
+            ],
+            [True, False],
+        ),
+    )
+    def test_static_covs_last_shape(self, config) -> None:
+        (sc_shape, use_static_covariates, expected), multi_ts = config
+        if sc_shape:
+            ts_shape = (6, sc_shape[0])
+            adds_n_feats = sc_shape[0] * sc_shape[1]
+        else:
+            ts_shape = (6, 1)
+            adds_n_feats = 0
+
+        if not use_static_covariates:
+            adds_n_feats = 0
+
+        series = TimeSeries.from_values(np.zeros(ts_shape))
+        if sc_shape:
+            series = series.with_static_covariates(pd.DataFrame(np.zeros(sc_shape)))
+
+        features_in = self.features
+        if multi_ts:
+            series = [series] * 2
+            features_in = [features_in] * 2
+
         # training when `last_shape=None`
-
-        # does not use static covariates -> input = output
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series,
-            uses_static_covariates=False,
-            last_shape=None,
+        config = self._config(
+            series,
+            use_static_covariates=use_static_covariates,
         )
-        assert features.shape == self.features.shape
-        assert last_shape is None
+        assert config.use_static_covariates is use_static_covariates
+        assert config.static_covariates_shape == expected
 
+        features = _add_static_covariates_to_lagged_data(
+            copy.deepcopy(features_in),
+            series,
+            config,
+        )
+        assert len(features) == len(features_in)
+        if not multi_ts:
+            features_in = [features_in] * 2
+            features = [features] * 2
+
+        for feat, feat_in in zip(features, features_in):
+            assert len(feat) == len(feat_in)
+            assert feat.shape[1] == feat_in.shape[1] + adds_n_feats
+
+    def test_invconsistent_static_covs(self):
+        config = self._config(
+            self.series_stcov_single,
+            use_static_covariates=True,
+        )
+        assert (
+            config.static_covariates_shape
+            == self.series_stcov_single.static_covariates.shape
+        )
         with pytest.raises(ValueError):
-            # use static covariates enforces that series have matching static covs
-            add_static_covariates_to_lagged_data(
+            # config trained on series with static covs, other without
+            _add_static_covariates_to_lagged_data(
                 copy.deepcopy(self.features),
                 self.series,
-                uses_static_covariates=True,
-                last_shape=None,
+                config,
             )
 
         with pytest.raises(ValueError):
-            # some series with static covs, other without should raise an error
-            add_static_covariates_to_lagged_data(
-                [copy.deepcopy(self.features), copy.deepcopy(self.features)],
-                [self.series, self.series_stcov_single],
-                uses_static_covariates=True,
-                last_shape=None,
+            # config trained on series with static covs, other without inconsistent shape
+            _add_static_covariates_to_lagged_data(
+                copy.deepcopy(self.features),
+                self.series,
+                config,
             )
 
         with pytest.raises(ValueError):
             # mismatching static covs should raise an error
-            add_static_covariates_to_lagged_data(
+            _add_static_covariates_to_lagged_data(
                 [copy.deepcopy(self.features), copy.deepcopy(self.features)],
                 [self.series_stcov_single, self.series_stcov_multi],
-                uses_static_covariates=True,
-                last_shape=None,
+                config,
             )
 
-        # single static cov should yield one added column
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 1)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_single,
-            uses_static_covariates=True,
-            last_shape=None,
+    @pytest.mark.parametrize("is_training", [True, False])
+    def test_static_covariates_are_appended_in_tabularization(self, is_training):
+        target = linear_timeseries(length=10).with_static_covariates(
+            pd.DataFrame({"sc": [3.0]}, index=["0"])
         )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_single.static_covariates.shape
+        config = Tabularizer(lags=2, use_static_covariates=True)
+        config.fit(target)
+        assert "sc_statcov_target_linear" in config.feature_names
 
-        # multi static cov should yield two added columns
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 2)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_multi,
-            uses_static_covariates=True,
-            last_shape=None,
-        )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_multi.static_covariates.shape
-
-        # multivariate static cov should yield four added columns
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 4)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_multivar,
-            uses_static_covariates=True,
-            last_shape=None,
-        )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_multivar.static_covariates.shape
-
-        # multi series with multivariate static cov should yield four added columns per series
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 4)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            [copy.deepcopy(self.features), copy.deepcopy(self.features)],
-            [self.series_stcov_multivar, self.series_stcov_multivar],
-            uses_static_covariates=True,
-            last_shape=None,
-        )
-        assert [features_.shape == expected_shape for features_ in features]
-        assert last_shape == self.series_stcov_multivar.static_covariates.shape
-        assert np.all(
-            features[0][:, -sum(last_shape) :] == np.array([0.0, 1.0, 10.0, 20.0])
-        )
-
-    def test_add_static_covs_predict(self):
-        # predicting when `last_shape` other than `None`
-
-        # does not use static covariates -> input = output
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series,
-            uses_static_covariates=False,
-            last_shape=(10, 10),
-        )
-        assert features.shape == self.features.shape
-        assert last_shape == (10, 10)
-
-        with pytest.raises(ValueError):
-            # last static cov shape is given, but no covariates are available
-            add_static_covariates_to_lagged_data(
-                copy.deepcopy(self.features),
-                self.series,
-                uses_static_covariates=True,
-                last_shape=(10, 10),
-            )
-
-        with pytest.raises(ValueError):
-            # when last static cov shape is other than current one, raise an error
-            add_static_covariates_to_lagged_data(
-                copy.deepcopy(self.features),
-                self.series_stcov_single,
-                uses_static_covariates=True,
-                last_shape=(10, 10),
-            )
-
-        # single static cov should yield one added column
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 1)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_single,
-            uses_static_covariates=True,
-            last_shape=self.series_stcov_single.static_covariates.shape,
-        )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_single.static_covariates.shape
-
-        # multi static cov should yield two added columns
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 2)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_multi,
-            uses_static_covariates=True,
-            last_shape=self.series_stcov_multi.static_covariates.shape,
-        )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_multi.static_covariates.shape
-
-        # multivariate static cov should yield four added columns
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 4)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            copy.deepcopy(self.features),
-            self.series_stcov_multivar,
-            uses_static_covariates=True,
-            last_shape=self.series_stcov_multivar.static_covariates.shape,
-        )
-        assert features.shape == expected_shape
-        assert last_shape == self.series_stcov_multivar.static_covariates.shape
-
-        # multi series with multivariate static cov should yield four added columns per series
-        expected_shape = (self.features.shape[0], self.features.shape[1] + 4)
-        features, last_shape = add_static_covariates_to_lagged_data(
-            [copy.deepcopy(self.features), copy.deepcopy(self.features)],
-            [self.series_stcov_multivar, self.series_stcov_multivar],
-            uses_static_covariates=True,
-            last_shape=self.series_stcov_multivar.static_covariates.shape,
-        )
-        assert [features_.shape == expected_shape for features_ in features]
-        assert last_shape == self.series_stcov_multivar.static_covariates.shape
-        assert np.all(
-            features[0][:, -sum(last_shape) :] == np.array([0.0, 1.0, 10.0, 20.0])
-        )
+        data = config.create_lagged_data(series=target, is_training=is_training)
+        np.testing.assert_allclose(data.X[:, -1, 0], 3.0)

@@ -3,9 +3,11 @@ Optimized Historical Forecasts for SKLearnModel
 -----------------------------------------------
 """
 
+from __future__ import annotations
+
 import inspect
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -13,14 +15,16 @@ from numpy.lib.stride_tricks import sliding_window_view
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
-from darts.utils.data.tabularization import create_lagged_prediction_data
+from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
-from darts.utils.ts_utils import get_single_series
 from darts.utils.utils import generate_index
+
+if TYPE_CHECKING:
+    from darts.models.forecasting.sklearn_model import SKLearnModel
 
 
 def _optimized_historical_forecasts_regression(
-    model,
+    model: SKLearnModel,
     series: Sequence[TimeSeries],
     past_covariates: Sequence[TimeSeries] | None = None,
     future_covariates: Sequence[TimeSeries] | None = None,
@@ -64,42 +68,46 @@ def _optimized_historical_forecasts_regression(
     multi_models = model.multi_models
     output_chunk_length = model.output_chunk_length
     output_chunk_shift = model.output_chunk_shift
+    tabularizer = model.tabularizer
 
     # get target lags and X positions for auto-regression
-    if model._get_lags("target") is not None:
-        if "target" in model.component_lags:
-            target_lags = model.component_lags["target"].values()
-        else:
-            target_lags = [model.lags["target"]] * get_single_series(
-                series
-            ).n_components
+    target_lags_obj = tabularizer.lags_for(TARGET)
+    if target_lags_obj is not None:
+        min_lag, max_lag = target_lags_obj.extreme_lags
+        target_lags = list(target_lags_obj.fitted_component_lags.values())
 
         # map which target component lag belongs to which position in X
         counter = 0
         target_lag_positions = [[] for _ in range(len(target_lags))]
-        for lag in range(min(model.lags["target"]), max(model.lags["target"]) + 1):
+        for lag in range(min_lag, max_lag + 1):
             for comp_idx, comp_lags in enumerate(target_lags):
                 if lag in comp_lags:
                     target_lag_positions[comp_idx].append(counter)
                     counter += 1
+        target_lag_gap = -max_lag - 1
     else:
-        target_lags, target_lag_positions = [], []
+        target_lags = []
+        target_lag_positions = []
+        target_lag_gap = 0
 
     # determine the forecast scenario
-    is_auto_regression = forecast_horizon > output_chunk_length + output_chunk_shift
+    n_extra_steps = max(forecast_horizon - output_chunk_length - output_chunk_shift, 0)
+    is_auto_regression = n_extra_steps > 0
+
+    # auto-regression may need target rows after `hist_fct_tgt_end`; if the target max(lag) is before -1,
+    # some of those rows must stay observed instead of NaN so lagged features still see real values.
+    n_trailing_observed = min(n_extra_steps, target_lag_gap)
+    n_trailing_nan = n_extra_steps - n_trailing_observed
+
+    # how many steps the model predicts in a single forecast
+    n_output_steps = tabularizer.strategy.pred_dim
+    # how many steps the predicted step is ahead of the target end time (ignoring output_chunk_shift)
+    output_step_adjust = tabularizer.strategy.feature_lag_offset
 
     if multi_models:
-        # how many steps the model predicts in a single forecast
-        n_output_steps = output_chunk_length
-        # how many steps to adjust the first forecasted step (from a lag perspective)
-        output_step_adjust = 0
         # stride can be applied directly before `predict()`
         stride_tabularization = stride
     else:
-        # multi_models=False only predicts one step at a time
-        n_output_steps = 1
-        # the predicted step is `output_chunk_length - 1` ahead of the target end time
-        output_step_adjust = output_chunk_length - 1
         # stride can only be applied directly with auto-regression since `forecast_horizon` is
         # generated through multiple forecast iterations.
         # without auto-regression, we apply a trick for efficiency: all rows will be kept since the
@@ -150,21 +158,20 @@ def _optimized_historical_forecasts_regression(
         )
 
         if target_lags or model.uses_static_covariates:
+            if n_trailing_observed:
+                hist_fct_tgt_end += n_trailing_observed * freq
             series_adjusted = series_[hist_fct_tgt_start:hist_fct_tgt_end]
-            if is_auto_regression:
-                # add values to end of target series, to get all examples for auto-regression
-                nan_values = np.array(
-                    [[np.nan] * series_.shape[1]]
-                    * (forecast_horizon - (output_chunk_length + output_chunk_shift))
+            if n_trailing_nan:
+                series_adjusted = series_adjusted.append_values(
+                    np.full((n_trailing_nan, series_.n_components), np.nan)
                 )
-                series_adjusted = series_adjusted.append_values(nan_values)
         else:
-            series_adjusted = None
+            series_adjusted = series_
 
         # extract lagged features;
         # X shape: (n_forecasts, n_lagged_features, n_samples = 1)
-        X, _ = create_lagged_prediction_data(
-            target_series=series_adjusted,
+        data = tabularizer.create_lagged_data(
+            series=series_adjusted,
             past_covariates=(
                 None
                 if past_covariates_ is None
@@ -175,20 +182,16 @@ def _optimized_historical_forecasts_regression(
                 if future_covariates_ is None
                 else future_covariates_[hist_fct_fc_start:hist_fct_fc_end]
             ),
-            lags=model._get_lags("target"),
-            lags_past_covariates=model._get_lags("past"),
-            lags_future_covariates=model._get_lags("future"),
-            uses_static_covariates=model.uses_static_covariates,
-            last_static_covariates_shape=model._static_covariates_shape,
             max_samples_per_ts=None,
             check_inputs=True,
+            is_training=False,
             use_moving_windows=True,
             concatenate=False,
             show_warnings=False,
         )
 
         # -> (n_forecasts, n_lags)
-        X = X[0][:, :, 0]
+        X = data.X[0][:, :, 0]
 
         # get forecast iterations and their forecast end times
         if not is_auto_regression:
