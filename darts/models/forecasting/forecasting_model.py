@@ -51,7 +51,11 @@ from darts.utils.historical_forecasts.utils import (
     _convert_data_transformers,
     _extend_series_for_overlap_end,
     _get_historical_forecasts_setup,
+    _get_historical_forecasts_times,
+    _get_last_points_time_index,
+    _get_stride_offset,
     _historical_forecasts_general_checks,
+    _is_start_sequence,
     _pack_series_in_list,
     _process_historical_forecast_for_backtest,
     _slice_intersect_series,
@@ -696,9 +700,14 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         num_samples: int = 1,
         train_length: int | None = None,
         val_length: int = 0,
-        start: TimeStamp | float | Literal["end"] | None = None,
+        start: TimeStamp
+        | float
+        | Literal["end"]
+        | Sequence[TimeStamp]
+        | pd.Index
+        | None = None,
         start_format: Literal["position", "value"] = "value",
-        stride: int = 1,
+        stride: int | str | pd.DateOffset = 1,
         retrain: bool | int | Callable[..., bool] = True,
         apply_globally: bool = False,
         overlap_end: bool = False,
@@ -745,7 +754,8 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
 
         By default, with `last_points_only=True`, this method returns a single time series (or a sequence of time
         series) composed of the last point from each historical forecast. This time series will thus have a frequency of
-        `series.freq * stride`.
+        `series.freq * stride`. With a sequence of `start` points or a frequency `stride`, the last points must form
+        a regular time index (e.g. evenly spaced, or following the `stride` frequency).
         If `last_points_only=False`, it will instead return a list (or a sequence of lists) of the full historical
         forecast series each with frequency `series.freq`.
 
@@ -787,6 +797,10 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If a ``pandas.Timestamp``, it is the time stamp of the first prediction point.
             If the string ``'end'``, generates a single forecast per series starting one step after the end of each
             series (future-only forecasting). Forecasts will extend beyond the series end regardless ``overlap_end``.
+            If a sequence of ``pandas.Timestamp`` or ``int`` (e.g. a ``pandas.DatetimeIndex``), generates one forecast
+            at each of these points. Each point is interpreted like a single `start` value (see `start_format`). The
+            points must be strictly increasing and lie within the trainable / forecastable points, and `stride` must
+            be ``1``.
             If ``None``, the first prediction point will automatically be set to:
 
             - the first predictable point if `retrain` is ``False``, or `retrain` is a Callable and the first
@@ -808,7 +822,12 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If set to ``'value'``, `start` corresponds to the index value/label of the first predicted point. Will raise
             an error if the value is not in `series`' index. Default: ``'value'``.
         stride
-            The number of time steps between two consecutive predictions.
+            The number of time steps between two consecutive predictions. For series with a ``pandas.DatetimeIndex``,
+            it can also be a pandas frequency (e.g. ``'MS'`` or ``pandas.offsets.MonthBegin()``). In this case, the
+            predictions are made at all dates of that frequency between the first and last trainable / forecastable
+            points (e.g. on the first day of each month for ``'MS'``). The dates must lie on the time grid of `series`.
+            For sub-daily series, the time of day is taken from the first trainable / forecastable point; pass a
+            ``pandas.Timestamp`` as `start` to choose a specific time of day.
         retrain
             Whether and/or on which condition to retrain the model before predicting.
             This parameter supports 3 different types: ``bool``, (positive) ``int``, and ``Callable`` (returning a
@@ -956,10 +975,13 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             if not isinstance(self, GlobalForecastingModel):
                 apply_globally = False
 
+        # the optimized routines only support an integer `stride`
         if (
             enable_optimization
             and model.supports_optimized_historical_forecasts
             and model._check_optimizable_historical_forecasts(retrain)
+            and _get_stride_offset(stride) is None
+            and not _is_start_sequence(start)
         ):
             forecasts = model._optimized_historical_forecasts(
                 series=series,
@@ -1057,17 +1079,20 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 show_warnings=show_warnings,
             )
 
+            # generate time index for the iteration (positional `start` points refer to the original series)
+            historical_forecasts_time_index = _get_historical_forecasts_times(
+                series=series_0,
+                series_idx=idx,
+                historical_forecasts_time_index=historical_forecasts_time_index,
+                start=start,
+                start_format=start_format,
+                stride=stride,
+            )
+
             # series time frame might have changed, slice all series accordingly
             if not get_single_series(series_).has_same_time_as(series_adjusted):
                 series_ = [s.slice_intersect(series_adjusted) for s in series_]
             series_0 = get_single_series(series_)
-
-            # generate time index for the iteration
-            historical_forecasts_time_index = generate_index(
-                start=historical_forecasts_time_index[0],
-                end=historical_forecasts_time_index[-1],
-                freq=stride * series_0.freq,
-            )
 
             if len(series) == 1:
                 # Only use tqdm if there's no outer loop
@@ -1249,11 +1274,8 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             # extract only the last points from the forecasts
             for fc_series in forecasts_list:
                 fc_series_0 = get_single_series(fc_series)
-                time_index = generate_index(
-                    start=fc_series_0.end_time(),
-                    length=len(fc_series),
-                    freq=fc_series_0.freq * stride,
-                    name=fc_series_0._time_index.name,
+                time_index = _get_last_points_time_index(
+                    forecasts=fc_series, start=start, stride=stride
                 )
 
                 values = np.concatenate(
@@ -1279,9 +1301,14 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         num_samples: int = 1,
         train_length: int | None = None,
         val_length: int = 0,
-        start: TimeStamp | float | Literal["end"] | None = None,
+        start: TimeStamp
+        | float
+        | Literal["end"]
+        | Sequence[TimeStamp]
+        | pd.Index
+        | None = None,
         start_format: Literal["position", "value"] = "value",
-        stride: int = 1,
+        stride: int | str | pd.DateOffset = 1,
         retrain: bool | int | Callable[..., bool] = True,
         apply_globally: bool = False,
         overlap_end: bool = False,
@@ -1359,6 +1386,10 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If a ``pandas.Timestamp``, it is the time stamp of the first prediction point.
             If the string ``'end'``, generates a single forecast per series starting one step after the end of each
             series (future-only forecasting). Forecasts will extend beyond the series end regardless ``overlap_end``.
+            If a sequence of ``pandas.Timestamp`` or ``int`` (e.g. a ``pandas.DatetimeIndex``), generates one forecast
+            at each of these points. Each point is interpreted like a single `start` value (see `start_format`). The
+            points must be strictly increasing and lie within the trainable / forecastable points, and `stride` must
+            be ``1``.
             If ``None``, the first prediction point will automatically be set to:
 
             - the first predictable point if `retrain` is ``False``, or `retrain` is a Callable and the first
@@ -1383,7 +1414,12 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If set to ``'value'``, `start` corresponds to the index value/label of the first predicted point. Will raise
             an error if the value is not in `series`' index. Default: ``'value'``.
         stride
-            The number of time steps between two consecutive predictions.
+            The number of time steps between two consecutive predictions. For series with a ``pandas.DatetimeIndex``,
+            it can also be a pandas frequency (e.g. ``'MS'`` or ``pandas.offsets.MonthBegin()``). In this case, the
+            predictions are made at all dates of that frequency between the first and last trainable / forecastable
+            points (e.g. on the first day of each month for ``'MS'``). The dates must lie on the time grid of `series`.
+            For sub-daily series, the time of day is taken from the first trainable / forecastable point; pass a
+            ``pandas.Timestamp`` as `start` to choose a specific time of day.
         retrain
             Whether and/or on which condition to retrain the model before predicting.
             This parameter supports 3 different types: ``bool``, (positive) ``int``, and ``Callable`` (returning a
@@ -2117,9 +2153,14 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         num_samples: int = 1,
         train_length: int | None = None,
         val_length: int = 0,
-        start: TimeStamp | float | Literal["end"] | None = None,
+        start: TimeStamp
+        | float
+        | Literal["end"]
+        | Sequence[TimeStamp]
+        | pd.Index
+        | None = None,
         start_format: Literal["position", "value"] = "value",
-        stride: int = 1,
+        stride: int | str | pd.DateOffset = 1,
         retrain: bool | int | Callable[..., bool] = True,
         apply_globally: bool = False,
         overlap_end: bool = False,
@@ -2206,6 +2247,10 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If a ``pandas.Timestamp``, it is the time stamp of the first prediction point.
             If the string ``'end'``, generates a single forecast per series starting one step after the end of each
             series (future-only forecasting). Forecasts will extend beyond the series end regardless ``overlap_end``.
+            If a sequence of ``pandas.Timestamp`` or ``int`` (e.g. a ``pandas.DatetimeIndex``), generates one forecast
+            at each of these points. Each point is interpreted like a single `start` value (see `start_format`). The
+            points must be strictly increasing and lie within the trainable / forecastable points, and `stride` must
+            be ``1``.
             If ``None``, the first prediction point will automatically be set to:
 
             - the first predictable point if `retrain` is ``False``, or `retrain` is a Callable and the first
@@ -2227,7 +2272,12 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If set to ``'value'``, `start` corresponds to the index value/label of the first predicted point. Will raise
             an error if the value is not in `series`' index. Default: ``'value'``.
         stride
-            The number of time steps between two consecutive predictions.
+            The number of time steps between two consecutive predictions. For series with a ``pandas.DatetimeIndex``,
+            it can also be a pandas frequency (e.g. ``'MS'`` or ``pandas.offsets.MonthBegin()``). In this case, the
+            predictions are made at all dates of that frequency between the first and last trainable / forecastable
+            points (e.g. on the first day of each month for ``'MS'``). The dates must lie on the time grid of `series`.
+            For sub-daily series, the time of day is taken from the first trainable / forecastable point; pass a
+            ``pandas.Timestamp`` as `start` to choose a specific time of day.
         retrain
             Whether and/or on which condition to retrain the model before predicting.
             This parameter supports 3 different types: ``bool``, (positive) ``int``, and ``Callable`` (returning a

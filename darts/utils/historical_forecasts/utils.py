@@ -30,7 +30,11 @@ from darts.utils.ts_utils import (
     get_single_series,
     series2seq,
 )
-from darts.utils.utils import n_steps_between
+from darts.utils.utils import (
+    _infer_freq_returns_offset,
+    generate_index,
+    n_steps_between,
+)
 
 if TYPE_CHECKING:
     from darts.models import SKLearnModel
@@ -71,10 +75,26 @@ def _historical_forecasts_general_checks(
         )
 
     # check stride
-    if n.stride <= 0:
+    stride_offset = _get_stride_offset(n.stride)
+    if stride_offset is None and n.stride <= 0:
         raise_log(
             ValueError("`stride` must be a positive integer."),
         )
+
+    # check frequency stride
+    if stride_offset is not None:
+        if is_conformal:
+            raise_log(
+                ValueError(
+                    "A frequency `stride` is not supported for `ConformalModel`."
+                )
+            )
+        if not all(series_._has_datetime_index for series_ in series):
+            raise_log(
+                ValueError(
+                    "if `stride` is a frequency, all series must be indexed with a `pd.DatetimeIndex`."
+                )
+            )
 
     # check stride for ConformalModel
     if is_conformal and (
@@ -111,7 +131,8 @@ def _general_checks_start(
 ):
     start = n.start
     start_format = n.start_format
-    stride = n.stride
+    # a frequency `stride` is applied after resolving `start`
+    stride = n.stride if _get_stride_offset(n.stride) is None else 1
 
     if start is None:
         return
@@ -126,10 +147,13 @@ def _general_checks_start(
         # validation happens in _get_historical_forecasts_setup per series
         return
 
-    if not isinstance(start, float | int | np.int64 | pd.Timestamp):
+    if not _is_start_sequence(start) and not isinstance(
+        start, float | int | np.int64 | pd.Timestamp
+    ):
         raise_log(
             TypeError(
-                "`start` must be either `float`, `int`, `pd.Timestamp`, `'end'` or `None`."
+                "`start` must be either `float`, `int`, `pd.Timestamp`, a sequence of `pd.Timestamp` or "
+                "`int`, `'end'` or `None`."
             )
         )
 
@@ -139,6 +163,11 @@ def _general_checks_start(
                 f"`start_format` must be one of ['position', 'value']. Received '{start_format}'."
             )
         )
+
+    if _is_start_sequence(start):
+        _general_checks_start_sequence(series=series, n=n, is_conformal=is_conformal)
+        return
+
     if start_format == "position" and not isinstance(start, int | np.int64):
         raise_log(
             ValueError(
@@ -229,6 +258,62 @@ def _general_checks_start(
                     f"{start_value_msg} `{start_}` is too late in the series {idx} to make any "
                     f"predictions with `overlap_end` set to `False`."
                 ),
+            )
+
+
+def _general_checks_start_sequence(
+    series: Sequence[TimeSeries],
+    n: SimpleNamespace,
+    is_conformal: bool,
+):
+    if is_conformal:
+        raise_log(
+            ValueError(
+                "A sequence of `start` points is not supported for `ConformalModel`."
+            )
+        )
+    if _get_stride_offset(n.stride) is not None or n.stride != 1:
+        raise_log(
+            ValueError(
+                f"`stride` must be `1` when `start` is a sequence of points, received `stride={n.stride}`."
+            )
+        )
+
+    start = pd.Index(n.start)
+    if not len(start):
+        raise_log(ValueError("`start` must contain at least one point."))
+
+    is_datetime = pd.api.types.is_datetime64_any_dtype(start)
+    if not (is_datetime or pd.api.types.is_integer_dtype(start)):
+        raise_log(
+            TypeError(
+                "A sequence of `start` points must contain only `pd.Timestamp` or only `int` values."
+            )
+        )
+    if is_datetime and n.start_format == "position":
+        raise_log(
+            ValueError(
+                "Since `start_format='position'`, `start` must contain integers."
+            )
+        )
+
+    for idx, series_ in enumerate(series):
+        if is_datetime and not series_._has_datetime_index:
+            raise_log(
+                ValueError(
+                    "if `start` contains `pd.Timestamp` points, all series must be indexed with a "
+                    "`pd.DatetimeIndex`"
+                ),
+            )
+        points = _get_start_points(
+            series=series_, series_idx=idx, start=start, start_format=n.start_format
+        )
+        if not (points.is_monotonic_increasing and points.is_unique):
+            raise_log(
+                ValueError(
+                    f"`start` points must be strictly increasing, received `{list(points)}` "
+                    f"for series at index: {idx}."
+                )
             )
 
 
@@ -737,6 +822,13 @@ def _get_historical_forecasts_setup(
     int | None,
     int,
 ]:
+    # a sequence of `start` points is checked against all historical forecastable points;
+    # a frequency `stride` is applied after resolving `start`
+    if _is_start_sequence(start):
+        start = None
+    if _get_stride_offset(stride) is not None:
+        stride = 1
+
     # get the first and last historical forecast start points for either (re)training or (zero shot) prediction
     # mode; models that don't require training (e.g. global naive models, foundation models without fine-tuning)
     # use prediction-mode extreme lags even when retrain is set
@@ -1087,6 +1179,164 @@ def _adjust_historical_forecasts_time_index(
         historical_forecasts_time_index[1],
     )
     return historical_forecasts_time_index
+
+
+def _is_start_sequence(start: Any) -> bool:
+    """Whether `start` is a sequence of forecast points rather than a single point."""
+    return isinstance(start, pd.Index | np.ndarray | list | tuple)
+
+
+def _get_stride_offset(stride: int | str | pd.DateOffset) -> pd.DateOffset | None:
+    """Returns the pandas offset of a frequency `stride`, or `None` for an integer `stride`."""
+    if isinstance(stride, int | np.integer):
+        return None
+    try:
+        offset = pd.tseries.frequencies.to_offset(stride)
+    except (TypeError, ValueError):
+        offset = None
+    if offset is None or offset.n <= 0:
+        raise_log(
+            ValueError(
+                f"`stride` must be a positive integer or a pandas frequency (e.g. `'MS'`), "
+                f"received `{stride}`."
+            )
+        )
+    return offset
+
+
+def _get_start_points(
+    series: TimeSeries,
+    series_idx: int,
+    start: Sequence[TimeStamp] | pd.Index,
+    start_format: Literal["position", "value"],
+) -> pd.Index:
+    """Converts a sequence of `start` points into index values of `series`."""
+    start = pd.Index(start)
+    if start_format == "value" and not (
+        pd.api.types.is_integer_dtype(start) and series._has_datetime_index
+    ):
+        # time stamps for DatetimeIndex, and integers for RangeIndex
+        return start
+
+    # positional indices
+    positions = np.where(start < 0, start + len(series), start)
+    out_of_bounds = (positions < 0) | (positions >= len(series))
+    if out_of_bounds.any():
+        raise_log(
+            ValueError(
+                f"`start` positions `{list(start[out_of_bounds])}` are out of bounds for series of length "
+                f"{len(series)} at index: {series_idx}."
+            )
+        )
+    return series._time_index[positions]
+
+
+def _get_historical_forecasts_times(
+    series: TimeSeries,
+    series_idx: int,
+    historical_forecasts_time_index: ExtendedTimeIndex,
+    start: TimeStamp | float | Literal["end"] | Sequence[TimeStamp] | pd.Index | None,
+    start_format: Literal["position", "value"],
+    stride: int | str | pd.DateOffset,
+) -> TimeIndex:
+    """Returns the points in time at which historical forecasts are computed for `series`.
+
+    `historical_forecasts_time_index` are the historical forecastable bounds returned by
+    `_get_historical_forecasts_setup()`. Raises an error if `start` contains points outside of these bounds, or if a
+    frequency `stride` generates no or invalid points.
+    """
+    hfc_start, hfc_end = (
+        historical_forecasts_time_index[0],
+        historical_forecasts_time_index[-1],
+    )
+    stride_offset = _get_stride_offset(stride)
+    if _is_start_sequence(start):
+        times = _get_start_points(
+            series=series, series_idx=series_idx, start=start, start_format=start_format
+        )
+    elif stride_offset is None:
+        return generate_index(start=hfc_start, end=hfc_end, freq=stride * series.freq)
+    elif start == "end":
+        return generate_index(start=hfc_start, end=hfc_end, freq=series.freq)
+    else:
+        times = pd.date_range(start=hfc_start, end=hfc_end, freq=stride_offset)
+        if not len(times):
+            raise_log(
+                ValueError(
+                    f"`stride={stride}` does not generate any forecast point within the historical "
+                    f"forecastable time index `({hfc_start}, {hfc_end})` for series at index: {series_idx}."
+                )
+            )
+
+    invalid_times = times[
+        ~times.isin(generate_index(start=hfc_start, end=hfc_end, freq=series.freq))
+    ]
+    if not len(invalid_times):
+        return times
+
+    if stride_offset is not None:
+        raise_log(
+            ValueError(
+                f"`stride={stride}` generates forecast points `{list(invalid_times)}` that are not on the time "
+                f"grid of the series at index: {series_idx} with frequency `{series.freq_str}`."
+            )
+        )
+    raise_log(
+        ValueError(
+            f"`start` points `{list(invalid_times)}` are not within the historical forecastable time index "
+            f"`({hfc_start}, {hfc_end})` (or not on its time grid) for series at index: {series_idx}. "
+            f"Please check the time index of `series` and `*_covariates`, `forecast_horizon`, and `overlap_end`."
+        )
+    )
+
+
+def _get_last_points_time_index(
+    forecasts: Sequence[TimeSeries],
+    start: TimeStamp | float | Literal["end"] | Sequence[TimeStamp] | pd.Index | None,
+    stride: int | str | pd.DateOffset,
+) -> TimeIndex:
+    """Returns the time index of the last points from all `forecasts` (historical forecasts of a single series).
+
+    Raises an error if the last points do not form a regular time index, which can happen with a sequence of `start`
+    points or a frequency `stride`.
+    """
+    fc_0 = forecasts[0]
+    name = fc_0._time_index.name
+    stride_offset = _get_stride_offset(stride)
+    if stride_offset is None and not _is_start_sequence(start):
+        return generate_index(
+            start=fc_0.end_time(),
+            length=len(forecasts),
+            freq=fc_0.freq * stride,
+            name=name,
+        )
+
+    # find a frequency that matches the last points: the `stride` frequency, evenly spaced steps, or the
+    # frequency inferred by pandas (e.g. month starts)
+    end_times = [fc.end_time() for fc in forecasts]
+    freq = fc_0.freq
+    if len(end_times) > 1:
+        freq *= int(
+            n_steps_between(end=end_times[1], start=end_times[0], freq=fc_0.freq)
+        )
+    candidate_freqs = [stride_offset, freq]
+    if fc_0._has_datetime_index and len(end_times) >= 3:
+        with _infer_freq_returns_offset():
+            candidate_freqs.append(pd.DatetimeIndex(end_times).inferred_freq)
+    for freq_ in [freq_ for freq_ in candidate_freqs if freq_ is not None]:
+        time_index = generate_index(
+            start=end_times[0], length=len(end_times), freq=freq_, name=name
+        )
+        if time_index.equals(pd.Index(end_times)):
+            return time_index
+
+    raise_log(
+        ValueError(
+            f"With `last_points_only=True`, the last points of all historical forecasts must form a regular time "
+            f"index. The points `{list(end_times)}` do not form a regular time index. Use "
+            f"`last_points_only=False` to get the full historical forecasts instead."
+        )
+    )
 
 
 def _get_start_value_msg(
