@@ -892,7 +892,8 @@ class TestShapExplainer:
 
         explanation_results = shap_explain.explain(ts)
         assert len(explanation_results.explained_forecasts[1]["price"].columns) == (
-            -(min(model.lags["target"])) + model.static_covariates.shape[1]
+            -(min(model.tabularizer.extreme_lags("target")))
+            + model.static_covariates.shape[1]
         )
 
         model.fit(
@@ -904,7 +905,8 @@ class TestShapExplainer:
         for comp in self.target_ts_with_multi_component_static_covs.components:
             comps_out = explanation_results.explained_forecasts[1][comp].columns
             assert len(comps_out) == (
-                -(min(model.lags["target"])) * model.input_dim["target"]
+                -(min(model.tabularizer.extreme_lags("target")))
+                * model.input_dim["target"]
                 + model.input_dim["target"] * model.static_covariates.shape[1]
             )
             assert comps_out[-4:].tolist() == [
@@ -939,7 +941,9 @@ class TestShapExplainer:
             output_chunk_length=1,
         )
         # multivariate ts as short as possible
-        min_ts_length = MIN_BACKGROUND_SAMPLE * np.abs(min(model.lags["target"]))
+        min_ts_length = MIN_BACKGROUND_SAMPLE * np.abs(
+            min(model.tabularizer.extreme_lags("target"))
+        )
         ts = linear_timeseries(
             start_value=1,
             end_value=min_ts_length,
@@ -984,6 +988,27 @@ class TestShapExplainer:
             comps_out = explanation_results.explained_forecasts[1][comp].columns
             assert all(comps_out == expected_columns)
 
+    def test_explain_does_not_modify_the_fitted_model(self):
+        # explaining a series whose components are in another order must not re-resolve the
+        # component-specific lags of the fitted model
+        model = LinearRegressionModel(
+            lags={"price": [-3, -2], "power": [-1]},
+            output_chunk_length=1,
+        )
+        values = np.random.default_rng(0).normal(size=(60, 2))
+        ts = TimeSeries.from_values(values, columns=["price", "power"])
+        model.fit(ts)
+        expected_lags = list(model.tabularizer.fitted_component_lags("target").items())
+        expected_pred = model.predict(3, series=ts)
+
+        ShapExplainer(model).explain(foreground_series=ts[["power", "price"]])
+
+        assert (
+            list(model.tabularizer.fitted_component_lags("target").items())
+            == expected_lags
+        )
+        assert_array_equal(model.predict(3, series=ts).values(), expected_pred.values())
+
     def test_explain_single(self):
         model = LinearRegressionModel(
             lags=4,
@@ -1001,7 +1026,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in foreground_series.columns
-            for lag in range(abs(min(model.lags["target"])))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         with pytest.raises(ValueError, match="component parameter is required"):
@@ -1073,7 +1098,7 @@ class TestShapExplainer:
 
         expected_components = {
             f"price_target_lag-{lag + 1}"
-            for lag in range(abs(min(model.lags["target"])))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         assert isinstance(explanation, TimeSeries)
@@ -1338,7 +1363,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in series.columns
-            for lag in range(abs(min(model.lags["target"])))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         valid_horizon = 2
@@ -1449,7 +1474,7 @@ class TestShapExplainer:
         components = {
             f"{name}_target_lag-{lag + 1}"
             for name in series.columns
-            for lag in range(abs(min(model.lags["target"])))
+            for lag in range(abs(min(model.tabularizer.extreme_lags("target"))))
         }
 
         explanation = results.get_explanation(component=likelihood_components[0])
@@ -1523,6 +1548,127 @@ class TestShapExplainer:
                 background_arr=np.array([0.0]),
                 shap_method="invalid",
             )
+
+    @pytest.mark.skipif(
+        not GBM_AVAILABLE, reason="requires gradient boosting libraries"
+    )
+    def test_explain_multiquantile_multivariate(self):
+        """Estimators that natively output all quantiles are explained once per target component, and the
+        SHAP values are sliced per likelihood parameter."""
+        series = sine_timeseries(length=100, value_frequency=0.05).stack(
+            linear_timeseries(length=100)
+        )
+        quantiles = [0.1, 0.5, 0.9]
+        ocl = 2
+        model = CatBoostModel(
+            lags=3,
+            output_chunk_length=ocl,
+            likelihood="multiquantile",
+            quantiles=quantiles,
+            iterations=10,
+            depth=2,
+            verbose=-1,
+        )
+        model.fit(series)
+
+        explainer = ShapExplainer(model)
+        results = explainer.explain()
+
+        likelihood_components = model.likelihood.component_names(series)
+        assert len(likelihood_components) == series.n_components * len(quantiles)
+        assert explainer.explainer.target_components_likelihood == likelihood_components
+
+        feature_names = {
+            f"{name}_target_lag-{lag + 1}"
+            for name in series.columns
+            for lag in range(3)
+        }
+        foreground_arr = explainer.explainer.background_arr
+        for h in range(1, ocl + 1):
+            for t_idx in range(series.n_components):
+                # SHAP values from running the explainer directly on the estimator
+                estimator = model.get_estimator(horizon=h - 1, target_dim=t_idx)
+                expected = shap.TreeExplainer(estimator)(foreground_arr).values
+                assert expected.shape[-1] == len(quantiles)
+                for q_idx in range(len(quantiles)):
+                    component = likelihood_components[t_idx * len(quantiles) + q_idx]
+                    explanation = results.get_explanation(
+                        horizon=h, component=component
+                    )
+                    assert set(explanation.components) == feature_names
+                    np.testing.assert_allclose(
+                        explanation.values(),
+                        expected[:, :, q_idx],
+                        rtol=1e-5,
+                        atol=1e-8,
+                    )
+
+        # requesting a subset of the likelihood components gives identical values
+        subset = [likelihood_components[4]]
+        results_subset = explainer.explain(target_components=subset)
+        np.testing.assert_allclose(
+            results_subset.get_explanation(horizon=2, component=subset[0]).values(),
+            results.get_explanation(horizon=2, component=subset[0]).values(),
+        )
+
+    @pytest.mark.skipif(
+        not GBM_AVAILABLE, reason="requires gradient boosting libraries"
+    )
+    def test_explain_gaussian_likelihood_multivariate(self):
+        series = sine_timeseries(length=100, value_frequency=0.05).stack(
+            linear_timeseries(length=100)
+        )
+        model = CatBoostModel(
+            lags=3, output_chunk_length=2, likelihood="gaussian", **cb_test_params
+        )
+        model.fit(series)
+        likelihood_components = model.likelihood.component_names(series)
+        assert likelihood_components == [
+            "sine_mu",
+            "sine_sigma",
+            "linear_mu",
+            "linear_sigma",
+        ]
+
+        # the tree explainer does not return values for all likelihood parameters
+        explainer = ShapExplainer(model)
+        with pytest.raises(ValueError, match="did not return one set of values"):
+            explainer.explain()
+        with pytest.raises(ValueError, match="did not return one set of values"):
+            explainer.explain(target_components=["sine_mu"])
+
+        # model-agnostic methods explain all likelihood parameters
+        explainer = ShapExplainer(model, shap_method="permutation")
+        results = explainer.explain(foreground_series=series[-20:])
+        for h in [1, 2]:
+            for component in likelihood_components:
+                explanation = results.get_explanation(horizon=h, component=component)
+                assert explanation.n_components == 6
+                assert np.isfinite(explanation.values()).all()
+
+    @pytest.mark.skipif(
+        not GBM_AVAILABLE, reason="requires gradient boosting libraries"
+    )
+    def test_explain_single_multiquantile_multivariate(self):
+        series = sine_timeseries(length=100, value_frequency=0.05).stack(
+            linear_timeseries(length=100)
+        )
+        model = CatBoostModel(
+            lags=3,
+            output_chunk_length=2,
+            likelihood="multiquantile",
+            quantiles=[0.1, 0.5, 0.9],
+            **cb_test_params,
+        )
+        model.fit(series)
+
+        explainer = ShapExplainer(model)
+        result = explainer.explain_single()
+        for comp in model.likelihood.component_names(series):
+            explanation = result.get_explanation(component=comp)
+            # one row per explained horizon, one column per lagged feature
+            assert explanation.values().shape == (2, 6)
+            assert np.isfinite(explanation.values()).all()
 
 
 class TestExplainabilityUtilsInputValidation:

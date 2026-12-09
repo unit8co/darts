@@ -3,9 +3,11 @@ Optimized Historical Forecasts for TorchForecastingModel
 --------------------------------------------------------
 """
 
+from __future__ import annotations
+
 import inspect
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -17,9 +19,12 @@ from darts.utils.historical_forecasts.utils import (
 )
 from darts.utils.timeseries_generation import _build_forecast_series_from_schema
 
+if TYPE_CHECKING:
+    from darts.models.forecasting.torch_forecasting_model import TorchForecastingModel
+
 
 def _optimized_historical_forecasts(
-    model,
+    model: TorchForecastingModel,
     series: Sequence[TimeSeries],
     past_covariates: Sequence[TimeSeries] | None = None,
     future_covariates: Sequence[TimeSeries] | None = None,
