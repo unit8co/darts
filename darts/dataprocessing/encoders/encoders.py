@@ -605,6 +605,11 @@ class IntegerIndexEncoder(SingleEncoder):
         return True
 
     @property
+    def is_relative(self) -> bool:
+        """Whether this encoder uses relative indexing."""
+        return self.attribute == "relative"
+
+    @property
     def base_component_name(self) -> str:
         return super().base_component_name + "_pos_"
 
@@ -1620,3 +1625,10 @@ class SequentialEncoder(Encoder):
         return any([
             enc.requires_fit for cov_enc in self.encoders for enc in cov_enc
         ]) or any([tf is not None for tf in self.transformers()])
+
+    @property
+    def has_relative_encoder(self) -> bool:
+        """Whether any active past or future encoder depends on the target
+        series end time.
+        """
+        return any(enc.is_relative for cov_enc in self.encoders for enc in cov_enc)

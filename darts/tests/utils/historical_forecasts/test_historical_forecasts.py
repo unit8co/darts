@@ -1,6 +1,7 @@
 import logging
 import math
 from copy import deepcopy
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -10,6 +11,7 @@ from sklearn.preprocessing import MaxAbsScaler
 
 import darts
 from darts import TimeSeries, concatenate, slice_intersect
+from darts.dataprocessing.encoders import SequentialEncoder
 from darts.dataprocessing.pipeline import Pipeline
 from darts.dataprocessing.transformers import (
     FittableDataTransformer,
@@ -46,6 +48,9 @@ from darts.tests.conftest import (
 from darts.tests.parametrize_helpers import param_product
 from darts.utils import n_steps_between
 from darts.utils import timeseries_generation as tg
+from darts.utils.historical_forecasts.utils import (
+    _check_optimizable_historical_forecasts_global_models,
+)
 from darts.utils.likelihood_models.base import (
     likelihood_component_names,
     quantile_names,
@@ -1921,6 +1926,366 @@ class TestHistoricalforecast:
             assert len(ohfc) == n_pred_points_expected
             assert (hfc.time_index == ohfc.time_index).all()
             np.testing.assert_array_almost_equal(hfc.all_values(), ohfc.all_values())
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            [
+                {"position": {"future": ["relative"]}},
+                {"position": {"past": ["relative"]}},
+                {"position": {"past": ["relative"], "future": ["relative"]}},
+                {
+                    "position": {"future": "relative"},
+                    "cyclic": {"future": ["month"]},
+                    "transformer": Scaler(),
+                },
+            ],
+            [False, True],
+            [True, False],
+        ),
+    )
+    def test_historical_forecasts_relative_position_encoder(
+        self,
+        config: tuple[dict[str, Any], bool, bool],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        add_encoders, use_int_idx, last_points_only = config
+        if use_int_idx and "cyclic" in add_encoders:
+            # Cyclic datetime encoders require a `DatetimeIndex`
+            return
+
+        rng = np.random.default_rng(42)
+        n_total = 45
+        values = np.arange(n_total, dtype=float) + rng.normal(0, 0.5, size=n_total)
+        if use_int_idx:
+            series = TimeSeries.from_values(values)
+        else:
+            series = TimeSeries.from_times_and_values(
+                times=pd.date_range("2020-01-01", periods=n_total, freq="D"),
+                values=values,
+            )
+
+        train = series[:20]
+        eval_short = series[:32]
+        # Include extra future observations to verify no future leakage
+        eval_long = series
+
+        has_past = "past" in add_encoders["position"]
+        has_future = "future" in add_encoders["position"]
+        horizon = 3
+        model = LinearRegressionModel(
+            lags=3,
+            lags_past_covariates=[-2, -1] if has_past else None,
+            lags_future_covariates=[0, 1] if has_future else None,
+            output_chunk_length=horizon,
+            add_encoders=add_encoders,
+        )
+        model.fit(series=train)
+
+        assert not model._check_optimizable_historical_forecasts(
+            retrain=False, show_warnings=False
+        )
+
+        # Default `enable_optimization=True` warns and falls back to the
+        # non-optimized path
+        warning_msg = (
+            "`enable_optimization=True` is ignored because the model uses a relative "
+            "position encoder."
+        )
+        caplog.clear()
+        with (
+            caplog.at_level(logging.WARNING),
+            patch.object(
+                model,
+                "_optimized_historical_forecasts",
+                wraps=model._optimized_historical_forecasts,
+            ) as spy_opt,
+        ):
+            hf_default = model.historical_forecasts(
+                series=eval_short,
+                start=train.end_time() + train.freq,
+                forecast_horizon=horizon,
+                stride=2,
+                retrain=False,
+                last_points_only=last_points_only,
+            )
+            spy_opt.assert_not_called()
+        assert warning_msg in caplog.text
+
+        # `show_warnings=False` suppresses the warning
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            hf_silent = model.historical_forecasts(
+                series=eval_short,
+                start=train.end_time() + train.freq,
+                forecast_horizon=horizon,
+                stride=2,
+                retrain=False,
+                last_points_only=last_points_only,
+                show_warnings=False,
+            )
+        assert warning_msg not in caplog.text
+
+        # `enable_optimization=False` gives identical results without warning
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            hf_unopt = model.historical_forecasts(
+                series=eval_short,
+                start=train.end_time() + train.freq,
+                forecast_horizon=horizon,
+                stride=2,
+                retrain=False,
+                last_points_only=last_points_only,
+                enable_optimization=False,
+            )
+        assert warning_msg not in caplog.text
+
+        # Appending future data to `series` must not alter past forecasts
+        hf_long = model.historical_forecasts(
+            series=eval_long,
+            start=train.end_time() + train.freq,
+            forecast_horizon=horizon,
+            stride=2,
+            retrain=False,
+            last_points_only=last_points_only,
+            show_warnings=False,
+        )
+
+        if last_points_only:
+            np.testing.assert_allclose(hf_default.values(), hf_unopt.values())
+            np.testing.assert_allclose(hf_silent.values(), hf_unopt.values())
+            np.testing.assert_allclose(
+                hf_default.values(),
+                hf_long.slice_intersect(hf_default).values(),
+            )
+            # Verify match with `model.predict()` at each forecast point
+            for idx, pred_end_time in enumerate(hf_default.time_index):
+                cutoff = pred_end_time - horizon * eval_short.freq
+                direct_pred = model.predict(
+                    n=horizon,
+                    series=eval_short.slice(
+                        start_ts=eval_short.start_time(), end_ts=cutoff
+                    ),
+                )
+                assert direct_pred.end_time() == pred_end_time
+                np.testing.assert_allclose(
+                    hf_default[idx].values(),
+                    direct_pred[-1].values(),
+                )
+        else:
+            assert len(hf_default) == len(hf_unopt) == len(hf_silent)
+            for fc_def, fc_sil, fc_unopt, fc_long in zip(
+                hf_default, hf_silent, hf_unopt, hf_long[: len(hf_default)]
+            ):
+                assert fc_def.time_index.equals(fc_unopt.time_index)
+                np.testing.assert_allclose(fc_def.values(), fc_unopt.values())
+                np.testing.assert_allclose(fc_sil.values(), fc_unopt.values())
+                np.testing.assert_allclose(fc_def.values(), fc_long.values())
+            # Verify match with `model.predict()` at first and last forecast
+            for fc_def in [hf_default[0], hf_default[-1]]:
+                cutoff = fc_def.start_time() - eval_short.freq
+                direct_pred = model.predict(
+                    n=horizon,
+                    series=eval_short.slice(
+                        start_ts=eval_short.start_time(), end_ts=cutoff
+                    ),
+                )
+                np.testing.assert_allclose(fc_def.values(), direct_pred.values())
+
+    def test_historical_forecasts_relative_position_encoder_backtest_and_residuals(
+        self,
+    ) -> None:
+        rng = np.random.default_rng(7)
+        n_total = 40
+        idx = pd.date_range("2021-01-01", periods=n_total, freq="D")
+        series = TimeSeries.from_times_and_values(
+            times=idx,
+            values=np.arange(n_total, dtype=float) + rng.normal(0, 0.5, size=n_total),
+        )
+        user_fc = TimeSeries.from_times_and_values(
+            times=idx, values=rng.normal(0, 1.0, size=n_total)
+        )
+        model = LinearRegressionModel(
+            lags=3,
+            lags_future_covariates=[0],
+            add_encoders={"position": {"future": ["relative"]}},
+        )
+        model.fit(series=series[:20], future_covariates=user_fc)
+
+        common_kwargs = dict(
+            series=series,
+            future_covariates=user_fc,
+            start=series.time_index[20],
+            forecast_horizon=1,
+            retrain=False,
+            show_warnings=False,
+        )
+        bt_default = model.backtest(**common_kwargs, enable_optimization=True)
+        bt_unopt = model.backtest(**common_kwargs, enable_optimization=False)
+        np.testing.assert_allclose(bt_default, bt_unopt)
+
+        res_default = model.residuals(**common_kwargs, enable_optimization=True)
+        res_unopt = model.residuals(**common_kwargs, enable_optimization=False)
+        assert res_default.time_index.equals(res_unopt.time_index)
+        np.testing.assert_allclose(res_default.values(), res_unopt.values())
+
+    @pytest.mark.parametrize(
+        "add_encoders,lags_past,lags_future",
+        [
+            (None, None, None),
+            ({"cyclic": {"future": ["month"]}}, None, [0]),
+            (
+                {"datetime_attribute": {"past": ["day_of_week"], "future": ["month"]}},
+                [-1],
+                [0],
+            ),
+            (
+                {"datetime_attribute": {"future": ["month"]}, "transformer": Scaler()},
+                None,
+                [0],
+            ),
+            # Ignored past relative encoder when past covariates are not
+            # accepted
+            ({"position": {"past": ["relative"]}}, None, None),
+            # Ignored future relative encoder when future covariates are not
+            # accepted
+            ({"position": {"future": ["relative"]}}, None, None),
+        ],
+    )
+    def test_historical_forecasts_non_relative_encoders_remain_optimized(
+        self,
+        add_encoders: dict[str, Any] | None,
+        lags_past: list[int] | None,
+        lags_future: list[int] | None,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        series = self.ts_pass_train[:30]
+        model = LinearRegressionModel(
+            lags=3,
+            lags_past_covariates=lags_past,
+            lags_future_covariates=lags_future,
+            add_encoders=add_encoders,
+        )
+        model.fit(series=series[:15])
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert model._check_optimizable_historical_forecasts(retrain=False)
+            assert not model._check_optimizable_historical_forecasts(retrain=True)
+        assert "`enable_optimization=True` is ignored" not in caplog.text
+
+        with patch.object(
+            model,
+            "_optimized_historical_forecasts",
+            wraps=model._optimized_historical_forecasts,
+        ) as spy_opt:
+            hf_opt = model.historical_forecasts(
+                series=series,
+                start=series.time_index[15],
+                forecast_horizon=2,
+                retrain=False,
+                enable_optimization=True,
+            )
+            spy_opt.assert_called_once()
+
+        hf_unopt = model.historical_forecasts(
+            series=series,
+            start=series.time_index[15],
+            forecast_horizon=2,
+            retrain=False,
+            enable_optimization=False,
+        )
+        np.testing.assert_allclose(hf_opt.values(), hf_unopt.values())
+
+    def test_check_optimizable_historical_forecasts_global_models(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def retrain_fn(*args: Any) -> bool:
+            return False
+
+        rel_enc = SequentialEncoder(
+            add_encoders={"position": {"future": ["relative"]}},
+            input_chunk_length=4,
+            output_chunk_length=2,
+            takes_past_covariates=False,
+            takes_future_covariates=True,
+        )
+        non_rel_enc = SequentialEncoder(
+            add_encoders={"cyclic": {"future": ["month"]}},
+            input_chunk_length=4,
+            output_chunk_length=2,
+            takes_past_covariates=False,
+            takes_future_covariates=True,
+        )
+
+        # Backwards-compatible single-argument call
+        assert _check_optimizable_historical_forecasts_global_models(False)
+        assert _check_optimizable_historical_forecasts_global_models(0)
+        assert not _check_optimizable_historical_forecasts_global_models(True)
+        assert not _check_optimizable_historical_forecasts_global_models(2)
+
+        # Non-relative encoders remain optimizable
+        assert _check_optimizable_historical_forecasts_global_models(
+            retrain=False, encoders=non_rel_enc
+        )
+
+        # `retrain != False` returns `False` without emitting a
+        # relative-encoder warning
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert not _check_optimizable_historical_forecasts_global_models(
+                retrain=True, encoders=rel_enc, show_warnings=True
+            )
+            assert not _check_optimizable_historical_forecasts_global_models(
+                retrain=retrain_fn, encoders=rel_enc, show_warnings=True
+            )
+        assert caplog.text == ""
+
+        # Relative encoder with `retrain=False` returns `False` and warns only
+        # when `show_warnings=True`
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert not _check_optimizable_historical_forecasts_global_models(
+                retrain=False, encoders=rel_enc, show_warnings=True
+            )
+        assert "relative position encoder" in caplog.text
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert not _check_optimizable_historical_forecasts_global_models(
+                retrain=0, encoders=rel_enc, show_warnings=False
+            )
+        assert caplog.text == ""
+
+    @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
+    def test_historical_forecasts_torch_relative_position_encoder(self) -> None:
+        series = self.ts_pass_train[:30]
+        model = NLinearModel(
+            input_chunk_length=4,
+            output_chunk_length=2,
+            n_epochs=1,
+            add_encoders={"position": {"future": ["relative"]}},
+            **tfm_kwargs,
+        )
+        model.fit(series=series[:15])
+        assert not model._check_optimizable_historical_forecasts(
+            retrain=False, show_warnings=False
+        )
+        hf_default = model.historical_forecasts(
+            series=series,
+            start=series.time_index[15],
+            forecast_horizon=2,
+            retrain=False,
+            show_warnings=False,
+        )
+        hf_unopt = model.historical_forecasts(
+            series=series,
+            start=series.time_index[15],
+            forecast_horizon=2,
+            retrain=False,
+            enable_optimization=False,
+        )
+        np.testing.assert_allclose(hf_default.values(), hf_unopt.values())
 
     @pytest.mark.slow
     @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
