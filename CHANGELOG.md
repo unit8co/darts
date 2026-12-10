@@ -46,6 +46,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Fixed**
 
+- Fixed optimized `historical_forecasts()` producing wrong predictions and leaking future series length when a model uses an active past or future relative position encoder (`position={"past": ["relative"], ...}` or `position={"future": ["relative"], ...}`). Optimized historical forecasting is now disabled in that case, falling back to per-step forecasting with a warning when `show_warnings=True`. [#3438](https://github.com/unit8co/darts/pull/3438) by [Alireza Hosseini](https://github.com/alirezatheh).
 - Fixed `TimeSeries.window_transform()` shifting the rolling window twice with `mode="rolling"`, `closed="neither"` and `include_current=False`, which dropped the most recent past value. [#3413](https://github.com/unit8co/darts/pull/3413) by [Dennis Bader](https://github.com/dennisbader).
 - Fixed `NegativeBinomialLikelihood` producing NaN training loss or raising a `ValueError` on invalid distribution parameters when softplus underflowed `mu` and `alpha` to zero for very negative network outputs, e.g. when fitting torch models on unscaled count data. [#3322](https://github.com/unit8co/darts/pull/3322) by [hskl18](https://github.com/hskl18).
 - Fixed `TimeSeries.slice()` returning wrong slices for integer-indexed series with off-grid start or end values. [#3382](https://github.com/unit8co/darts/pull/3382) by [Abhijeet Kumar](https://github.com/abhi478jeetur-rgb).

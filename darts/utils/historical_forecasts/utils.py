@@ -33,6 +33,7 @@ from darts.utils.ts_utils import (
 from darts.utils.utils import n_steps_between
 
 if TYPE_CHECKING:
+    from darts.dataprocessing.encoders.encoders import SequentialEncoder
     from darts.models import SKLearnModel
     from darts.models.forecasting.forecasting_model import ForecastingModel
 
@@ -1336,11 +1337,27 @@ def _get_historical_forecast_boundaries(
 
 def _check_optimizable_historical_forecasts_global_models(
     retrain: bool | int | Callable[..., bool],
+    encoders: SequentialEncoder | None = None,
+    show_warnings: bool = True,
 ) -> bool:
     """
-    Historical forecast can be optimized only if `retrain=False`.
+    Historical forecasts can be optimized only if `retrain=False` and no
+    relative position encoder is used.
     """
-    return (retrain is False) or (retrain == 0)
+    retrain_off = (retrain is False) or (retrain == 0)
+    if not retrain_off:
+        return False
+
+    if encoders is not None and encoders.has_relative_encoder:
+        if show_warnings:
+            logger.warning(
+                "`enable_optimization=True` is ignored because the model uses "
+                "a relative position encoder. To hide this warning, set "
+                "`show_warnings=False` or `enable_optimization=False`."
+            )
+        return False
+
+    return True
 
 
 def _process_historical_forecast_input(

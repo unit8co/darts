@@ -903,6 +903,98 @@ class TestEncoder:
                 takes_future_covariates=True,
             )
 
+    def test_relative_encoder_properties(self) -> None:
+        """Test `SingleEncoder.is_relative` and
+        `SequentialEncoder.has_relative_encoder`.
+        """
+
+        def custom_fn(idx: pd.DatetimeIndex) -> pd.Index:
+            return idx.month
+
+        icl, ocl = 12, 6
+        assert PastIntegerIndexEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="relative"
+        ).is_relative
+        assert FutureIntegerIndexEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="relative"
+        ).is_relative
+        assert not PastCyclicEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="month"
+        ).is_relative
+        assert not FutureCyclicEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="month"
+        ).is_relative
+        assert not PastDatetimeAttributeEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="month"
+        ).is_relative
+        assert not FutureDatetimeAttributeEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute="month"
+        ).is_relative
+        assert not PastCallableIndexEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute=custom_fn
+        ).is_relative
+        assert not FutureCallableIndexEncoder(
+            input_chunk_length=icl, output_chunk_length=ocl, attribute=custom_fn
+        ).is_relative
+
+        # `SequentialEncoder` with active relative encoders
+        for add_encoders in [
+            {"position": {"future": ["relative"]}},
+            {"position": {"past": ["relative"]}},
+            {"position": {"future": "relative"}},
+            {"position": {"past": ["relative"], "future": ["relative"]}},
+            {
+                "position": {"future": ["relative"]},
+                "cyclic": {"future": ["month"]},
+                "transformer": Scaler(),
+            },
+        ]:
+            seq_enc = SequentialEncoder(
+                add_encoders=add_encoders,
+                input_chunk_length=icl,
+                output_chunk_length=ocl,
+                takes_past_covariates=True,
+                takes_future_covariates=True,
+            )
+            assert seq_enc.has_relative_encoder
+
+        # `SequentialEncoder` without relative encoders (including transformer)
+        for add_encoders in [
+            None,
+            {},
+            {"cyclic": {"future": ["month"]}},
+            {"datetime_attribute": {"past": ["day_of_week"], "future": ["month"]}},
+            {"custom": {"future": [custom_fn]}},
+            {"datetime_attribute": {"future": ["month"]}, "transformer": Scaler()},
+        ]:
+            seq_enc = SequentialEncoder(
+                add_encoders=add_encoders,
+                input_chunk_length=icl,
+                output_chunk_length=ocl,
+                takes_past_covariates=True,
+                takes_future_covariates=True,
+            )
+            assert not seq_enc.has_relative_encoder
+
+        # Ignored relative encoders when covariate type is not accepted
+        seq_enc_ignored_past = SequentialEncoder(
+            add_encoders={"position": {"past": ["relative"]}},
+            input_chunk_length=icl,
+            output_chunk_length=ocl,
+            takes_past_covariates=False,
+            takes_future_covariates=True,
+        )
+        assert not seq_enc_ignored_past.has_relative_encoder
+
+        seq_enc_ignored_future = SequentialEncoder(
+            add_encoders={"position": {"future": ["relative"]}},
+            input_chunk_length=icl,
+            output_chunk_length=ocl,
+            takes_past_covariates=True,
+            takes_future_covariates=False,
+        )
+        assert not seq_enc_ignored_future.has_relative_encoder
+
     def test_callable_encoder(self):
         """Test `CallableIndexEncoder`"""
         ts = tg.linear_timeseries(length=24, freq="YE")

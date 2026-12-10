@@ -2809,9 +2809,16 @@ class TorchForecastingModel(GlobalForecastingModel, ABC):
     def _check_optimizable_historical_forecasts(
         self,
         retrain: bool | int | Callable[..., bool],
+        show_warnings: bool = True,
     ) -> bool:
-        """Historical forecast can be optimized if no re-training is involved"""
-        return _check_optimizable_historical_forecasts_global_models(retrain)
+        """Historical forecasts can be optimized when no re-training is
+        involved and no relative encoder is used.
+        """
+        return _check_optimizable_historical_forecasts_global_models(
+            retrain=retrain,
+            encoders=self.encoders,
+            show_warnings=show_warnings,
+        )
 
     def _optimized_historical_forecasts(
         self,

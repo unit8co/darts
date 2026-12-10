@@ -798,6 +798,11 @@ class SingleEncoder(Encoder, ABC):
         pass
 
     @property
+    def is_relative(self) -> bool:
+        """Whether the encoded values depend on the target series end time."""
+        return False
+
+    @property
     @abstractmethod
     def encoding_n_components(self) -> int:
         """The number of components in the `SingleEncoder` output."""
