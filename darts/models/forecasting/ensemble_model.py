@@ -18,6 +18,7 @@ from darts.models.forecasting.forecasting_model import (
 )
 from darts.models.forecasting.sklearn_model import SKLearnModel
 from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.utils import FUTURE_COV
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.ts_utils import series2seq
 from darts.utils.utils import TORCH_AVAILABLE
@@ -36,6 +37,7 @@ logger = get_logger(__name__)
 class EnsembleModel(GlobalForecastingModel):
     """
     Abstract base class for ensemble models.
+
     Ensemble models take in a list of forecasting models and ensemble their predictions
     to make a single one according to the rule defined by their `ensemble()` method.
 
@@ -335,7 +337,7 @@ class EnsembleModel(GlobalForecastingModel):
         """
         if self.ensemble_model is None:
             return n
-        ens_lags = self.ensemble_model.lags["future"]
+        ens_lags = self.ensemble_model.tabularizer.extreme_lags(FUTURE_COV)
         base_shift = self.output_chunk_shift
         return (
             max(ens_lags)
@@ -467,7 +469,7 @@ class EnsembleModel(GlobalForecastingModel):
         verbose: bool | None = None,
     ) -> TimeSeriesLike:
         """
-        Defines how to ensemble the individual models' predictions to produce a single prediction.
+        Ensemble the individual models' predictions to produce a single prediction.
 
         Parameters
         ----------
@@ -492,7 +494,8 @@ class EnsembleModel(GlobalForecastingModel):
         Returns
         -------
         TimeSeries or Sequence[TimeSeries]
-            The predicted ``TimeSeries`` or sequence of ``TimeSeries`` obtained by ensembling the individual predictions
+            The predicted ``TimeSeries`` or sequence of ``TimeSeries`` obtained by ensembling the individual
+            predictions.
         """
         pass
 
@@ -506,7 +509,10 @@ class EnsembleModel(GlobalForecastingModel):
             predictions = [pred.mean(axis=2) for pred in predictions]
         else:
             predictions = [
-                pred.quantile(self.train_samples_reduction) for pred in predictions
+                pred.quantile(self.train_samples_reduction)
+                if pred.is_stochastic
+                else pred
+                for pred in predictions
             ]
         return predictions[0] if is_single_series else predictions
 

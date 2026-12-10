@@ -480,6 +480,24 @@ class TestTimeSeriesWindowTransform:
         )
         assert transformed_ts == expected_transformed_series
 
+        # "neither" already excludes the current step, should not shift twice
+        transformation = {
+            "function": "sum",
+            "mode": "rolling",
+            "window": 3,
+            "closed": "neither",
+        }
+        series = TimeSeries.from_values(np.array([1.0, 2, 3, 4, 5, 6, 7, 8]))
+        expected_transformed_series = series.window_transform(
+            transformation, include_current=True
+        )
+        transformed_ts = series.window_transform(transformation, include_current=False)
+        assert transformed_ts == expected_transformed_series
+        np.testing.assert_allclose(
+            transformed_ts.values().ravel(),
+            [np.nan, 1, 3, 5, 7, 9, 11, 13],
+        )
+
         # shift the index
         transformation = {"function": "sum", "mode": "rolling", "window": 1}
         expected_transformed_series = TimeSeries.from_times_and_values(
