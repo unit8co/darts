@@ -5,6 +5,7 @@ Lags for tabularization
 Semantic layer for the lags of a tabularized model.
 """
 
+from collections.abc import Mapping
 from typing import NoReturn, Self, TypeVar
 
 from darts.logging import raise_log
@@ -12,6 +13,9 @@ from darts.typing import TimeSeriesLike
 from darts.utils.data.tabularization.utils import (
     _DEFAULT_LAGS_KEY,
     _SHARED_LAGS_KEY,
+    _STEPWISE_ARG_NAME,
+    FUTURE_COV,
+    FUTURE_LAGS_STEPWISE_TYPE,
     FUTURE_LAGS_TYPE,
     LAGS_KIND_KEYS,
     LAGS_TYPE,
@@ -29,6 +33,7 @@ class Lags:
         shared: tuple[int, ...] | None = None,
         component_lags: dict[str, tuple[int, ...]] | None = None,
         default: tuple[int, ...] | None = None,
+        stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
     ):
         """Semantic representation of the lags of one variate.
 
@@ -48,6 +53,11 @@ class Lags:
         default
             Optionally, a set of default lags that is applied to all series components that are not referenced in
             `component_lags`. Only effective when `component_lags` are provided.
+        stepwise
+            Optionally (only for ``kind="future"``), whether the future covariate lags are relative to the step
+            forecasted by each estimator ("step-wise" lags) instead of the first predicted time step. Can be a
+            boolean or a dictionary mapping component names (and optionally ``'default_lags'``) to booleans;
+            omitted components default to ``False`` unless ``'default_lags'`` is set to ``True``.
         """
         self.kind = _validate_kind(kind)
         self.shared = tuple(shared) if shared is not None else None
@@ -67,10 +77,39 @@ class Lags:
             raise_log(
                 ValueError("`Lags` must define shared or component-specific lags.")
             )
+
+        if self.kind != FUTURE_COV and stepwise is not False:
+            raise_log(
+                ValueError(
+                    "Step-wise lags are only supported for future covariates (`kind='future'`)."
+                )
+            )
+
+        normalized_stepwise = _normalize_stepwise(stepwise)
+        self.stepwise_shared: bool | None = None
+        self.stepwise_component: dict[str, bool] = {}
+        self.stepwise_default: bool = False
+        if isinstance(normalized_stepwise, bool):
+            self.stepwise_shared = normalized_stepwise
+        elif list(normalized_stepwise.keys()) == [_DEFAULT_LAGS_KEY]:
+            self.stepwise_shared = normalized_stepwise[_DEFAULT_LAGS_KEY]
+        else:
+            for comp_name, is_stepwise in normalized_stepwise.items():
+                if comp_name == _DEFAULT_LAGS_KEY:
+                    self.stepwise_default = is_stepwise
+                else:
+                    self.stepwise_component[comp_name] = is_stepwise
+
         self._fitted: dict[str, tuple[int, ...]] | None = None
+        self._fitted_stepwise: dict[str, bool] | None = None
 
     @classmethod
-    def parse(cls, lags: LAGS_TYPE | FUTURE_LAGS_TYPE, kind: LagsKind) -> Self:
+    def parse(
+        cls,
+        lags: LAGS_TYPE | FUTURE_LAGS_TYPE,
+        kind: LagsKind,
+        stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
+    ) -> Self:
         """Parse the user representation of the lags of one variate.
 
         Parameters
@@ -80,6 +119,8 @@ class Lags:
             component-specific lags).
         kind
             The series type that the lags apply to. One of ("target", "past", "future").
+        stepwise
+            Optionally (only for ``kind="future"``), whether the future covariate lags are step-wise.
         """
         kind = _validate_kind(kind)
 
@@ -87,6 +128,7 @@ class Lags:
             return cls(
                 kind=kind,
                 shared=_normalize_component_lags(lags, _SHARED_LAGS_KEY, kind),
+                stepwise=stepwise,
             )
 
         if len(lags) == 0:
@@ -102,6 +144,7 @@ class Lags:
                 shared=_normalize_component_lags(
                     lags[_DEFAULT_LAGS_KEY], _DEFAULT_LAGS_KEY, kind
                 ),
+                stepwise=stepwise,
             )
 
         component_lags: dict[str, tuple[int, ...]] = {}
@@ -112,7 +155,12 @@ class Lags:
                 default = normalized
             else:
                 component_lags[comp_name] = normalized
-        return cls(kind=kind, component_lags=component_lags, default=default)
+        return cls(
+            kind=kind,
+            component_lags=component_lags,
+            default=default,
+            stepwise=stepwise,
+        )
 
     def fit(self, series: TimeSeriesLike) -> None:
         """Fit the lags in place on the components of the series.
@@ -124,69 +172,157 @@ class Lags:
         """
         components = tuple(get_single_series(series).components)
         if self.shared is not None:
-            self._fitted = {comp: self.shared for comp in components}
-            return
+            fitted = {comp: self.shared for comp in components}
+        else:
+            required = set(components)
+            provided = set(self.component_lags)
+            wrong_components = [
+                comp for comp in self.component_lags if comp not in required
+            ]
+            missing_components = [comp for comp in components if comp not in provided]
+            lags_name = LAGS_KIND_KEYS[self.kind]
 
-        required = set(components)
-        provided = set(self.component_lags)
-        wrong_components = [
-            comp for comp in self.component_lags if comp not in required
-        ]
-        missing_components = [comp for comp in components if comp not in provided]
-        lags_name = LAGS_KIND_KEYS[self.kind]
-
-        if len(wrong_components) > 0:
-            raise_log(
-                ValueError(
-                    f"The `{lags_name}` dictionary specifies lags for components that are not "
-                    f"present in the series : {wrong_components}. They must be removed to avoid any ambiguity."
+            if len(wrong_components) > 0:
+                raise_log(
+                    ValueError(
+                        f"The `{lags_name}` dictionary specifies lags for components that are not "
+                        f"present in the series : {wrong_components}. They must be removed to avoid any ambiguity."
+                    )
                 )
-            )
-        if len(missing_components) > 0 and self.default is None:
-            raise_log(
-                ValueError(
-                    f"The `{lags_name}` dictionary is missing the lags for the following components "
-                    f"present in the series: {missing_components}. The key 'default_lags' can "
-                    "be used to provide lags for all the non-explicitly defined components."
+            if len(missing_components) > 0 and self.default is None:
+                raise_log(
+                    ValueError(
+                        f"The `{lags_name}` dictionary is missing the lags for the following components "
+                        f"present in the series: {missing_components}. The key 'default_lags' can "
+                        "be used to provide lags for all the non-explicitly defined components."
+                    )
                 )
-            )
-        self._fitted = {
-            comp: self.component_lags.get(comp, self.default) for comp in components
-        }
+            fitted = {
+                comp: self.component_lags.get(comp, self.default) for comp in components
+            }
 
-    def shifted(self, n: int) -> Self:
-        """Return a copy with every lag shifted by ``n`` steps.
+        if self.stepwise_shared is not None:
+            fitted_stepwise = {comp: self.stepwise_shared for comp in components}
+        else:
+            required = set(components)
+            wrong_components = [
+                comp for comp in self.stepwise_component if comp not in required
+            ]
+            if len(wrong_components) > 0:
+                raise_log(
+                    ValueError(
+                        f"The `{_STEPWISE_ARG_NAME}` dictionary specifies flags for components that are not "
+                        f"present in the series : {wrong_components}. They must be removed to avoid any ambiguity."
+                    )
+                )
+            fitted_stepwise = {
+                comp: self.stepwise_component.get(comp, self.stepwise_default)
+                for comp in components
+            }
 
-        Used when applying ``output_chunk_shift`` to future lags at config construction.
+        self._fitted = fitted
+        self._fitted_stepwise = fitted_stepwise
+
+    def shifted(
+        self,
+        n: int,
+        *,
+        stepwise_only: bool = False,
+        clear_stepwise: bool = False,
+    ) -> Self:
+        """Return a copy with lags shifted by ``n`` steps.
+
+        Used when applying ``output_chunk_shift`` to future lags at config construction, and when
+        collapsing step-wise lags into a constant shift under ``LastStepOutputStrategy``.
 
         Parameters
         ----------
         n
             The number of steps to shift the lags by.
+        stepwise_only
+            If ``True``, shift only the components flagged as step-wise. Requires :meth:`fit` to
+            have been called first.
+        clear_stepwise
+            If ``True``, clear all step-wise flags on the returned copy.
         """
+        if clear_stepwise:
+            stepwise_arg: FUTURE_LAGS_STEPWISE_TYPE = False
+        elif self.stepwise_shared is not None:
+            stepwise_arg = self.stepwise_shared
+        else:
+            stepwise_arg = dict(self.stepwise_component)
+            if self.stepwise_default:
+                stepwise_arg[_DEFAULT_LAGS_KEY] = True
+
+        if not stepwise_only:
+            lags_shifted = self.__class__(
+                kind=self.kind,
+                shared=(
+                    None
+                    if self.shared is None
+                    else tuple(lag + n for lag in self.shared)
+                ),
+                component_lags={
+                    comp: tuple(lag + n for lag in lags)
+                    for comp, lags in self.component_lags.items()
+                },
+                default=(
+                    None
+                    if self.default is None
+                    else tuple(lag + n for lag in self.default)
+                ),
+                stepwise=stepwise_arg,
+            )
+            if self._fitted is not None:
+                lags_shifted._fitted = {
+                    comp: tuple(lag + n for lag in lags)
+                    for comp, lags in self._fitted.items()
+                }
+                lags_shifted._fitted_stepwise = (
+                    {comp: False for comp in self._fitted}
+                    if clear_stepwise
+                    else (
+                        None
+                        if self._fitted_stepwise is None
+                        else dict(self._fitted_stepwise)
+                    )
+                )
+            return lags_shifted
+
+        if self._fitted is None or self._fitted_stepwise is None:
+            raise_log(
+                ValueError("Cannot selectively shift step-wise lags before `fit()`.")
+            )
+
+        shifted_fitted = {
+            comp: tuple(lag + (n if self._fitted_stepwise[comp] else 0) for lag in lags)
+            for comp, lags in self._fitted.items()
+        }
         lags_shifted = self.__class__(
             kind=self.kind,
-            shared=(
-                None if self.shared is None else tuple(lag + n for lag in self.shared)
-            ),
-            component_lags={
-                comp: tuple(lag + n for lag in lags)
-                for comp, lags in self.component_lags.items()
-            },
-            default=(
-                None if self.default is None else tuple(lag + n for lag in self.default)
-            ),
+            component_lags=shifted_fitted,
+            stepwise=stepwise_arg,
         )
-        if self._fitted is not None:
-            lags_shifted._fitted = {
-                comp: tuple(lag + n for lag in lags)
-                for comp, lags in self._fitted.items()
-            }
+        lags_shifted._fitted = shifted_fitted
+        lags_shifted._fitted_stepwise = (
+            {comp: False for comp in shifted_fitted}
+            if clear_stepwise
+            else dict(self._fitted_stepwise)
+        )
         return lags_shifted
 
     @property
     def is_component_specific(self) -> bool:
         return self.shared is None
+
+    @property
+    def has_stepwise(self) -> bool:
+        """Whether at least one component has step-wise lags enabled."""
+        if self._fitted_stepwise is not None:
+            return any(self._fitted_stepwise.values())
+        if self.stepwise_shared is not None:
+            return self.stepwise_shared
+        return self.stepwise_default or any(self.stepwise_component.values())
 
     @property
     def fitted_component_lags(self) -> dict[str, tuple[int, ...]]:
@@ -195,6 +331,14 @@ class Lags:
                 ValueError("`Lags` have not been fitted yet; call `fit()` first.")
             )
         return self._fitted
+
+    @property
+    def fitted_component_stepwise(self) -> dict[str, bool]:
+        if self._fitted_stepwise is None:
+            raise_log(
+                ValueError("`Lags` have not been fitted yet; call `fit()` first.")
+            )
+        return self._fitted_stepwise
 
     @property
     def extreme_lags(self) -> tuple[int, int]:
@@ -212,6 +356,68 @@ class Lags:
             if self.default is not None:
                 values.extend(self.default)
         return _min_max(values)
+
+    def extreme_lags_with_horizon_offset(self, offset: int) -> tuple[int, int]:
+        """The minimum and maximum lags when step-wise components reach ``offset`` steps ahead.
+
+        Before :meth:`fit`, uses the declared lags (including ``default``). After :meth:`fit`,
+        uses only the lags and step-wise flags bound to the fitted components.
+        """
+        min_lag, max_lag = self.extreme_lags
+        if offset <= 0 or not self.has_stepwise:
+            return min_lag, max_lag
+        if self._fitted is not None and self._fitted_stepwise is not None:
+            max_with_offset = max(
+                max(comp_lags) + (offset if self._fitted_stepwise[comp] else 0)
+                for comp, comp_lags in self._fitted.items()
+            )
+            return min_lag, max_with_offset
+        if self.stepwise_shared is True or self.shared is not None:
+            return min_lag, max_lag + offset
+
+        candidates = [max_lag]
+        for comp, comp_lags in self.component_lags.items():
+            if self.stepwise_component.get(comp, self.stepwise_default):
+                candidates.append(max(comp_lags) + offset)
+        if self.default is not None:
+            extra_stepwise = self.stepwise_default or any(
+                is_sw
+                for comp, is_sw in self.stepwise_component.items()
+                if comp not in self.component_lags
+            )
+            if extra_stepwise:
+                candidates.append(max(self.default) + offset)
+        return min_lag, max(candidates)
+
+
+def _normalize_stepwise(stepwise: object) -> bool | dict[str, bool]:
+    """Validate and copy the step-wise flags."""
+    if isinstance(stepwise, bool):
+        return stepwise
+    if not isinstance(stepwise, Mapping):
+        raise_log(
+            ValueError(
+                f"`{_STEPWISE_ARG_NAME}` must be a boolean or a dictionary mapping "
+                "`future_covariates` component names to booleans. Given: "
+                f"{type(stepwise)}."
+            )
+        )
+    if len(stepwise) == 0:
+        raise_log(
+            ValueError(
+                f"When passed as a dictionary, `{_STEPWISE_ARG_NAME}` must contain at least "
+                "one key."
+            )
+        )
+    for comp_name, is_stepwise in stepwise.items():
+        if not isinstance(is_stepwise, bool):
+            raise_log(
+                ValueError(
+                    f"`{_STEPWISE_ARG_NAME}` - `{comp_name}`: must be a boolean. "
+                    f"Given: {type(is_stepwise)}."
+                )
+            )
+    return dict(stepwise)
 
 
 def _min_max(values: list[int]) -> tuple[int, int]:
