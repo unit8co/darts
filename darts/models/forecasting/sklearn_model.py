@@ -477,7 +477,7 @@ class SKLearnModel(GlobalForecastingModel):
         .. note::
             The estimator index is resolved through the model's output-chunk strategy. With
             ``multi_models=True`` (direct), every ``horizon`` and target component has its own
-            estimator. With ``multi_models=False`` (recursive), a single estimator per component is
+            estimator. With ``multi_models=False`` (last step), a single estimator per component is
             reused for every horizon, so passing different horizons returns the same estimator.
 
         Parameters
