@@ -10,7 +10,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 ### For users of the library:
 
 **Improved**
-
+- Added optional block-level skip connections (`skip_connection_type`) to `TSMixerModel`, supporting `"SimpleSkip"` or a custom `nn.Module` subclass.[#2388](https://github.com/unit8co/darts/pull/2388) by [Khadija Ismail](https://github.com/Deeja-ish).
 - Added `TimeSeries.reindex()` which returns a new series conformed onto a target time index including missing-value-filling. [#3332](https://github.com/unit8co/darts/pull/3332) by [akarsh](https://github.com/akarsh11111111) and [Masashi Iida](https://github.com/iida-masashi).
 - Added parameter `check_stationarity` to `darts.utils.statistics.granger_causality_tests()` to allow skipping stationarity pre-checks on already stationary or detrended series. [#3323](https://github.com/unit8co/darts/pull/3323) by [Mordris](https://github.com/Mordris).
 - Added `darts.utils.statistics.seasonality_and_trend_strength()` to compute the STL-based trend and seasonal strengths of a series, as defined in [Forecasting: Principles and Practice](https://otexts.com/fpp3/stlfeatures.html). [#3321](https://github.com/unit8co/darts/pull/3321) by [fixfon](https://github.com/fixfon).

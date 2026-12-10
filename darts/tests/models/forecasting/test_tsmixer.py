@@ -13,10 +13,29 @@ import torch
 from torch import nn
 
 from darts import concatenate
-from darts.models.forecasting.tsmixer_model import TimeBatchNorm2d, TSMixerModel
+from darts.models.forecasting.tsmixer_model import (
+    SimpleSkip,
+    TimeBatchNorm2d,
+    TSMixerModel,
+)
 from darts.tests.conftest import tfm_kwargs
 from darts.utils import timeseries_generation as tg
 from darts.utils.likelihood_models.torch import GaussianLikelihood
+
+
+class _CustomSkip(nn.Module):
+    def __init__(self, sequence_length: int, input_dim: int, output_dim: int) -> None:
+        super().__init__()
+        self.proj = (
+            nn.Linear(input_dim, output_dim)
+            if input_dim != output_dim
+            else nn.Identity()
+        )
+
+    def forward(
+        self, x_original: torch.Tensor, x_processed: torch.Tensor
+    ) -> torch.Tensor:
+        return 0.5 * (x_processed + self.proj(x_original))
 
 
 class TestTSMixerModel:
@@ -362,3 +381,96 @@ class TestTSMixerModel:
         output.mean().backward()
 
         assert input_tensor.grad is not None
+
+    @pytest.mark.parametrize(
+        "skip_connection_type, expect_error",
+        [
+            (None, False),
+            ("SimpleSkip", False),
+            (SimpleSkip, False),
+            (_CustomSkip, False),
+            ("invalid", True),
+            (123, True),
+        ],
+    )
+    def test_skip_connections_with_parametrization(
+        self, skip_connection_type, expect_error
+    ):
+        series = tg.sine_timeseries(length=5)
+        if expect_error:
+            with pytest.raises(ValueError):
+                model = TSMixerModel(
+                    input_chunk_length=2,
+                    output_chunk_length=1,
+                    skip_connection_type=skip_connection_type,
+                    **tfm_kwargs,
+                )
+                model.fit(series, epochs=1)
+        else:
+            model = TSMixerModel(
+                input_chunk_length=2,
+                output_chunk_length=1,
+                num_blocks=3,
+                skip_connection_type=skip_connection_type,
+                **tfm_kwargs,
+            )
+            model.fit(series, epochs=1)
+            pred = model.predict(n=1)
+            assert len(pred) == 1
+
+            expected_cls = (
+                SimpleSkip
+                if skip_connection_type == "SimpleSkip"
+                else skip_connection_type
+            )
+            for layer in model.model.conditional_mixer:
+                if expected_cls is None:
+                    assert layer.skip_connection is None
+                else:
+                    assert isinstance(layer.skip_connection, expected_cls)
+
+    def test_skip_condition_with_covariates_and_save_load(self, tmp_path):
+        series = tg.sine_timeseries(length=10, freq="h").with_static_covariates(
+            pd.DataFrame([[1.0, 2.0]], columns=["st1", "st2"])
+        )
+        model = TSMixerModel(
+            input_chunk_length=3,
+            output_chunk_length=2,
+            hidden_size=8,
+            ff_size=8,
+            num_blocks=4,
+            skip_connection_type="SimpleSkip",
+            add_encoders={"cyclic": {"past": "hour", "future": "hour"}},
+            random_state=42,
+            **tfm_kwargs,
+        )
+        model.fit(series, epochs=1)
+        # Block 0 receives concatenated hist + future features (2 * hidden_size -> hidden_size)
+        assert isinstance(
+            model.model.conditional_mixer[0].skip_connection.projection, nn.Linear
+        )
+        # Subsequent blocks keep hidden_size -> hidden_size (pure identity skip)
+        for layer in model.model.conditional_mixer[1:]:
+            assert isinstance(layer.skip_connection.projection, nn.Identity)
+        pred = model.predict(n=2)
+        assert len(pred) == 2
+
+        # Verify safe save/load preserves predictions
+        model_path = str(tmp_path / "tsmixer_skip.pt")
+        model.save(model_path)
+        loaded_model = TSMixerModel.load(model_path)
+        loaded_pred = loaded_model.predict(n=2)
+        assert np.allclose(pred.values(), loaded_pred.values())
+
+    @pytest.mark.parametrize("input_dim, output_dim", [(8, 8), (16, 8)])
+    def test_simple_skip_shapes_and_gradients(self, input_dim, output_dim):
+        skip = SimpleSkip(sequence_length=4, input_dim=input_dim, output_dim=output_dim)
+        x_orig = torch.randn(3, 4, input_dim, requires_grad=True)
+        x_proc = torch.randn(3, 4, output_dim, requires_grad=True)
+
+        out = skip(x_orig, x_proc)
+        assert out.shape == (3, 4, output_dim)
+
+        out.mean().backward()
+        assert x_orig.grad is not None
+        assert x_proc.grad is not None
