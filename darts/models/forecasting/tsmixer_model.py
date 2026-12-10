@@ -60,6 +60,8 @@ NORMS = [
     "TimeBatchNorm2d",
 ]
 
+SKIP_CONNECTIONS = ["SimpleSkip"]
+
 
 def _time_to_feature(x: torch.Tensor) -> torch.Tensor:
     """Converts a time series Tensor to a feature Tensor."""
@@ -83,6 +85,27 @@ class TimeBatchNorm2d(nn.BatchNorm2d):
         output = super().forward(x.unsqueeze(1))
         # reshape back to (batch_size, timepoints, features)
         return output.squeeze(1)
+
+
+class SimpleSkip(nn.Module):
+    def __init__(self, sequence_length: int, input_dim: int, output_dim: int) -> None:
+        """Simple residual skip connection for `_ConditionalMixerLayer`.
+
+        Projects `x_original` when `input_dim != output_dim` and adds it to `x_processed`.
+        """
+        super().__init__()
+        self.projection = (
+            nn.Linear(input_dim, output_dim)
+            if input_dim != output_dim
+            else nn.Identity()
+        )
+
+    def forward(
+        self,
+        x_original: torch.Tensor,
+        x_processed: torch.Tensor,
+    ) -> torch.Tensor:
+        return x_processed + self.projection(x_original)
 
 
 class _FeatureMixing(nn.Module):
@@ -233,6 +256,7 @@ class _ConditionalMixerLayer(nn.Module):
         dropout: float,
         normalize_before: bool,
         norm_type: nn.Module,
+        skip_connection_type: type[nn.Module] | None = None,
     ) -> None:
         """Conditional mix layer combining time and feature mixing with static context based on the
         `PyTorch implementation of TSMixer <https://github.com/ditschuk/pytorch-tsmixer>`__.
@@ -298,13 +322,24 @@ class _ConditionalMixerLayer(nn.Module):
             normalize_before=normalize_before,
             norm_type=norm_type,
         )
+        if skip_connection_type is not None:
+            self.skip_connection = skip_connection_type(
+                sequence_length=sequence_length,
+                input_dim=input_dim,
+                output_dim=output_dim,
+            )
+        else:
+            self.skip_connection = None
 
     def forward(self, x: torch.Tensor, x_static: torch.Tensor | None) -> torch.Tensor:
+        x_inp = x
         if self.feature_mixing_static is not None:
             x_static_mixed = self.feature_mixing_static(x_static)
             x = torch.cat([x, x_static_mixed], dim=-1)
         x = self.time_mixing(x)
         x = self.feature_mixing(x)
+        if self.skip_connection is not None:
+            x = self.skip_connection(x_inp, x)
         return x
 
 
@@ -324,6 +359,7 @@ class _TSMixerModule(PLForecastingModule):
         dropout: float,
         norm_type: str | nn.Module,
         normalize_before: bool,
+        skip_connection_type: str | type[nn.Module] | None = None,
         **kwargs,
     ) -> None:
         """
@@ -358,6 +394,11 @@ class _TSMixerModule(PLForecastingModule):
             Type of normalization to use.
         normalize_before
             Whether to apply normalization before or after mixing.
+        skip_connection_type
+            Optional skip connection to apply across each conditional mixer block. Default: ``None`` (no
+            block-level skip connection). If a string, must be one of ``["SimpleSkip"]``. Otherwise, must be
+            a custom ``nn.Module`` subclass accepting ``(sequence_length, input_dim, output_dim)`` in
+            ``__init__`` and ``(x_original, x_processed)`` in ``forward``.
         """
         super().__init__(**kwargs)
         self.input_dim = input_dim
@@ -387,6 +428,26 @@ class _TSMixerModule(PLForecastingModule):
                 norm_type = getattr(layer_norm_variants, norm_type)
         else:
             norm_type = norm_type
+
+        if isinstance(skip_connection_type, str):
+            if skip_connection_type not in SKIP_CONNECTIONS:
+                raise_log(
+                    ValueError(
+                        f"Invalid `skip_connection_type={skip_connection_type}.` "
+                        f"Must be one of {SKIP_CONNECTIONS}, a custom `nn.Module` subclass, or `None`."
+                    ),
+                )
+            skip_connection_type = SimpleSkip
+        elif skip_connection_type is not None and not (
+            isinstance(skip_connection_type, type)
+            and issubclass(skip_connection_type, nn.Module)
+        ):
+            raise_log(
+                ValueError(
+                    f"Invalid `skip_connection_type={skip_connection_type}`"
+                    f"Must be one of {SKIP_CONNECTIONS}, a custom `nn.Module` subclass or `None`."
+                ),
+            )
 
         mixer_params = {
             "ff_size": ff_size,
@@ -418,6 +479,7 @@ class _TSMixerModule(PLForecastingModule):
             hidden_size=hidden_size,
             future_cov_dim=future_cov_dim,
             static_cov_dim=static_cov_dim,
+            skip_connection_type=skip_connection_type,
             **mixer_params,
         )
         self.fc_out = nn.Linear(hidden_size, output_dim * nr_params)
@@ -515,6 +577,7 @@ class TSMixerModel(MixedCovariatesTorchModel):
         norm_type: str | nn.Module = "LayerNorm",
         normalize_before: bool = False,
         use_static_covariates: bool = True,
+        skip_connection_type: str | type[nn.Module] | None = None,
         **kwargs,
     ) -> None:
         """Time-Series Mixer (TSMixer): An All-MLP Architecture for Time Series.
@@ -574,6 +637,11 @@ class TSMixerModel(MixedCovariatesTorchModel):
             Whether the model should use static covariate information in case the input `series` passed to ``fit()``
             contain static covariates. If ``True``, and static covariates are available at fitting time, will enforce
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
+        skip_connection_type
+            Optional skip connection to apply across each conditional mixer block. Default: ``None`` (no
+            block-level skip connection). If a string, must be one of ``["SimpleSkip"]``. Otherwise, must be
+            a custom ``nn.Module`` subclass accepting ``(sequence_length, input_dim, output_dim)`` in
+            ``__init__`` and ``(x_original, x_processed)`` in ``forward``.
         **kwargs
             Optional arguments to initialize the pytorch_lightning.Module, pytorch_lightning.Trainer, and
             Darts' :class:`TorchForecastingModel`.
@@ -768,6 +836,7 @@ class TSMixerModel(MixedCovariatesTorchModel):
         self.norm_type = norm_type
         self.hidden_size = hidden_size
         self._considers_static_covariates = use_static_covariates
+        self.skip_connection_type = skip_connection_type
 
     def _create_model(self, train_sample: TorchTrainingSample) -> nn.Module:
         """
@@ -815,6 +884,7 @@ class TSMixerModel(MixedCovariatesTorchModel):
             dropout=self.dropout,
             norm_type=self.norm_type,
             normalize_before=self.normalize_before,
+            skip_connection_type=self.skip_connection_type,
             **self.pl_module_params,
         )
 
