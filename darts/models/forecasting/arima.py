@@ -44,6 +44,8 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
             0,
         ),
         trend: Literal["n", "c", "t", "ct"] | list[int] | None = None,
+        enforce_stationarity: bool = True,
+        enforce_invertibility: bool = True,
         random_state: int | None = None,
         add_encoders: dict | None = None,
         min_train_length: int | None = None,
@@ -77,6 +79,12 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
             Trend term of lower order than `d + D` cannot be as they would be eliminated due to the differencing
             operation.
             Default is 'c' for models without integration, and 'n' for models with integration.
+        enforce_stationarity
+            Whether to require the autoregressive parameters to correspond to a stationary process. Passed to
+            statsmodels' `ARIMA`. Default: ``True``.
+        enforce_invertibility
+            Whether to require the moving average parameters to correspond to an invertible process. Passed to
+            statsmodels' `ARIMA`. Default: ``True``.
         add_encoders
             A large number of future covariates can be automatically generated with `add_encoders`.
             This can be done by adding multiple pre-defined index encoders and/or custom user-made functions that
@@ -136,6 +144,8 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
         self.order = p, d, q
         self.seasonal_order = seasonal_order
         self.trend = trend
+        self.enforce_stationarity = enforce_stationarity
+        self.enforce_invertibility = enforce_invertibility
         self.model = None
 
     @property
@@ -161,6 +171,8 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
             order=self.order,
             seasonal_order=self.seasonal_order,
             trend=self.trend,
+            enforce_stationarity=self.enforce_stationarity,
+            enforce_invertibility=self.enforce_invertibility,
         )
         self.model = m.fit()
 
