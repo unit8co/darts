@@ -5062,14 +5062,12 @@ class TestHistoricalforecast:
         fc = tg.linear_timeseries(length=35)  # long enough for the largest lag
         model = LinearRegressionModel(lags=3, lags_future_covariates=lags_fc)
 
-        fit_calls = []
+        # mock `Pipeline.fit` (autospec: the mock also receives the pipeline instance) and
+        # delegate to the real method, so that the transformer is actually fitted
         orig_fit = Pipeline.fit
-
-        def spy_fit(pipeline, data, *args, **kwargs):
-            fit_calls.append(data)
-            return orig_fit(pipeline, data, *args, **kwargs)
-
-        with patch.object(Pipeline, "fit", spy_fit):
+        with patch.object(
+            Pipeline, "fit", autospec=True, side_effect=orig_fit
+        ) as mock_fit:
             model.historical_forecasts(
                 series,
                 future_covariates=fc,
@@ -5081,9 +5079,10 @@ class TestHistoricalforecast:
             )
 
         # a single forecast, the training series ends one step before the forecast point
-        assert len(fit_calls) == 1
+        mock_fit.assert_called_once()
+        fit_data = mock_fit.call_args.args[1]  # call args: (pipeline, data)
         train_end = series.end_time() - series.freq
-        assert fit_calls[0][0].end_time() == train_end + n_steps * series.freq
+        assert fit_data[0].end_time() == train_end + n_steps * series.freq
 
     def test_global_historical_forecasts_no_intersection(self):
         """Tests that the series intersection must not be empty."""
