@@ -19,10 +19,9 @@ from sklearn.ensemble import RandomForestRegressor
 
 from darts.logging import get_logger, raise_deprecation_warning
 from darts.models.forecasting.sklearn_model import (
-    FUTURE_LAGS_TYPE,
-    LAGS_TYPE,
     SKLearnModel,
 )
+from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
 
 logger = get_logger(__name__)
 

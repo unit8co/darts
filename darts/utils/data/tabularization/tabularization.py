@@ -5,12 +5,12 @@ Data Tabularization Methods
 Tabularization methods to convert time series data into tabular format for usage with SKLearn-like models.
 """
 
+from __future__ import annotations
+
 import warnings
 from collections.abc import Sequence
 from functools import reduce
-from itertools import chain
-from math import inf
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
 import pandas as pd
@@ -19,308 +19,114 @@ from numpy.lib.stride_tricks import as_strided
 from darts import TimeSeries
 from darts.logging import raise_log
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
+from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
+from darts.utils.data.tabularization.lags import Lags
+from darts.utils.data.tabularization.utils import (
+    FUTURE_COV,
+    LAGS_KIND_KEYS,
+    PAST_COV,
+    SERIES_KIND_KEYS,
+    STABLE_SORT_KWARGS,
+    TARGET,
+    LagsKind,
+    lag_kinds,
+)
 from darts.utils.data.utils import _process_sample_weight
-from darts.utils.ts_utils import get_single_series, series2seq
+from darts.utils.ts_utils import series2seq
 from darts.utils.utils import n_steps_between
 
-NP_2_OR_ABOVE = int(np.__version__.split(".")[0]) >= 2
-STABLE_SORT_KWARGS = {"stable": True} if NP_2_OR_ABOVE else {"kind": "stable"}
-
-ArrayOrArraySequence = np.ndarray | Sequence[np.ndarray]
-
-_TARGET = "target_series"
-_PAST_COV = "past_covariates"
-_FUTURE_COV = "future_covariates"
+if TYPE_CHECKING:
+    from darts.utils.data.tabularization.tabularizer import Tabularizer
 
 
+@overload
 def create_lagged_data(
-    target_series: TimeSeriesLike | None = None,
+    tabularizer: Tabularizer,
+    series: TimeSeriesLike,
     past_covariates: TimeSeriesLike | None = None,
     future_covariates: TimeSeriesLike | None = None,
-    lags: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    output_chunk_length: int = 1,
-    output_chunk_shift: int = 0,
-    uses_static_covariates: bool = True,
-    last_static_covariates_shape: tuple[int, int] | None = None,
+    *,
+    is_training: Literal[True] = True,
     max_samples_per_ts: int | None = None,
-    multi_models: bool = True,
     check_inputs: bool = True,
     use_moving_windows: bool = True,
-    is_training: bool = True,
     concatenate: bool = True,
     sample_weight: str | TimeSeriesLike | None = None,
     stride: int = 1,
     show_warnings: bool = True,
-) -> tuple[
-    ArrayOrArraySequence,
-    None | ArrayOrArraySequence,
-    Sequence[pd.Index],
-    tuple[int, int] | None,
-    ArrayOrArraySequence | None,
-]:
-    r"""
-    Creates the features array `X` and labels array `y` to train a lagged-variables `SKLearnModel` when
-    `is_training = True`; alternatively, creates the features array `X` to produce a series of prediction from an
-    already-trained model when `is_training = False`. In both cases, a list of time indices corresponding to
-    each generated observation is also returned.
+) -> LaggedTrainingData: ...
 
-    Notes
-    -----
-    Instead of calling `create_lagged_data` directly, it is instead recommended that:
 
-    - `create_lagged_training_data` be called if one wishes to create the `X` and `y` arrays
-      to train an `SKLearnModel`.
-    - `create_lagged_prediction_data` be called if one wishes to create the `X` array required
-      to generate a prediction from an already-trained `SKLearnModel`.
+@overload
+def create_lagged_data(
+    tabularizer: Tabularizer,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    is_training: Literal[False],
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+) -> LaggedInferenceData: ...
 
-    This is because even though both of these functions are merely wrappers around `create_lagged_data`, their
-    call signatures are more easily interpreted than `create_lagged_data`. For example,
-    `create_lagged_prediction_data` does not accept `output_chunk_length` nor `multi_models` as inputs, since
-    these inputs are not used when constructing prediction data. Similarly, `create_lagged_prediction_data`
-    returns only `X` and `times` as outputs, as opposed to returning `y` as `None` along with `X` and `times`.
 
-    The `X` array is constructed from the lagged values of up to three separate timeseries:
+@overload
+def create_lagged_data(
+    tabularizer: Tabularizer,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    is_training: bool = True,
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+) -> LaggedTrainingData | LaggedInferenceData: ...
 
-    1. The `target_series`, which contains the values we're trying to predict. An `SKLearnModel` that
-       uses previous values of the target its predicting is referred to as *autoregressive*; please refer to
-       [1]_ for further details about autoregressive timeseries models.
-    2. The past covariates series, which contains values that are *not* known into the future. Unlike
-       the target series, however, past covariates are *not* to be predicted by the `SKLearnModel`.
-    3. The future covariates (AKA 'exogenous' covariates) series, which contains values that are known
-       into the future, even beyond the data in `target_series` and `past_covariates`.
 
-    See [2]_ for a more detailed discussion about target, past, and future covariates. Conversely, `y` is
-    comprised only of the lagged values of `target_series`.
+def create_lagged_data(
+    tabularizer: Tabularizer,
+    series: TimeSeriesLike,
+    past_covariates: TimeSeriesLike | None = None,
+    future_covariates: TimeSeriesLike | None = None,
+    *,
+    is_training: bool = True,
+    max_samples_per_ts: int | None = None,
+    check_inputs: bool = True,
+    use_moving_windows: bool = True,
+    concatenate: bool = True,
+    sample_weight: str | TimeSeriesLike | None = None,
+    stride: int = 1,
+    show_warnings: bool = True,
+) -> LaggedTrainingData | LaggedInferenceData:
+    """Creates the tabular (lagged) data from the series with a fitted `tabularizer`.
 
-    The shape of `X` is: `(n_observations, n_lagged_features, n_samples)`, where `n_observations` equals either the
-    number of time points shared between all specified series, or `max_samples_per_ts`, whichever is smallest.
-    The shape of `y` is: `(n_observations, output_chunk_length, n_samples)`, if `multi_models = True`, otherwise:
-    `(n_observations, 1, n_samples)`.
-
-    Along the `n_lagged_features` axis, `X` has the following structure (for `\*_lags=[-2,-1]` and
-    `\*_series.n_components = 2`):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        lagged_target | lagged_past_covariates | lagged_future_covariates
-    ..
-
-    where each `lagged_\*` has the following structure:
-
-    .. highlight:: md
-    .. code-block:: md
-
-        lag_-2_comp_1_* | lag_-2_comp_2_* | lag_-1_comp_1_* | lag_-1_comp_2_*
-    ..
-
-    Along the `n_lagged_labels` axis, `y` has the following structure (for `output_chunk_length=4` and
-    `target_series.n_components=2`):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        lag_+0_comp_1_target | lag_+0_comp_2_target | ... | lag_+3_comp_1_target | lag_+3_comp_2_target
-    ..
-
-    The `lags` and `lags_past_covariates` must contain only values less than or equal to -1. In other words, one
-    cannot use the value of either of these series at time `t` to predict the value of the target series at the
-    same time `t`; this is because the values of `target_series` and `past_covariates` at time `t` aren't available
-    at prediction time, by definition. Conversely, since the values of `future_covariates` are known into the future,
-    `lags_future_covariates` can contain negative, positive, and/or zero lag values (i.e. we *can* use the values of
-    `future_covariates` at time `t` or beyond to predict the value of `target_series` at time `t`).
-
-    The exact method used to construct `X` and `y` depends on whether all specified timeseries are
-    of the same frequency or not:
-
-    - If all specified timeseries are of the same frequency, `strided_moving_window` is used to extract
-      contiguous time blocks from each timeseries; the lagged variables are then extracted from each window.
-    - If all specified timeseries are *not* of the same frequency, then `find_shared_times` is first used
-      to find those times common to all three timeseries, after which the lagged features are extracted by
-      offsetting the time indices of these common times by the requested lags.
-
-    In cases where it can be validly applied, the 'moving window' method is expected to be faster than the
-    'intersecting time' method. However, in exceptional cases where only a small number of lags are being
-    extracted, but the difference between the lag values is large (e.g. `lags = [-1, -1000]`), the 'moving
-    window' method is expected to consume significantly more memory, since it extracts all series values
-    between the maximum and minimum lags as 'windows', before actually extracting the specific requested lag values.
-
-    In order for the lagged features of a series to be added to `X`, *both* that series and the corresponding lags
-    must be specified; if a series is specified without the corresponding lags, that series will be ignored and not
-    added to `X`. `X` and `y` arrays are constructed independently over the samples dimension (i.e. the second axis)
-    of each series.
-
-    If the provided series are stochastic (i.e. `series.n_components > 1`), then an `X` and `y` array will be
-    constructed for each sample; the arrays corresponding to each sample are concatenated together along the `2`nd
-    axis of `X` and `y`. In other words, `create_lagged_data` is vectorized over the sample axis of the `target_series`,
-    `past_covariates`, and `future_covariates` inputs. Importantly, if stochastic series are provided, each series must
-    have the same number of samples, otherwise an error will be thrown.
-
-    Each series input (i.e. `target_series`, `past_covariates`, and `future_covariates`) can be specified either as
-    a single `TimeSeries`, or as a `Sequence` of `TimeSeries`; the specified series must all be of the same type,
-    however (i.e. either all `TimeSeries` or all `Sequence[TimeSeries]`). If `Sequence[TimeSeries]` are specified,
-    then a feature matrix `X` and labels array `y` will be constructed using the corresponding `TimeSeries` in
-    each `Sequence` (i.e. the first `TimeSeries` in each `Sequence` are used to create an `X` and `y`, then
-    the second `TimeSeries` in each `Sequence` are used to create an `X` and `y`, etc.). If `concatenate = True`,
-    these `X`'s and `y`'s will be concatenated along the `0`th axis; otherwise, a list of `X` and `y` array will
-    be returned. Note that `times` is always returned as a `Sequence[pd.Index]`, however, even when
-    `concatenate = True`.
-
-    Parameters
-    ----------
-    target_series
-        Optionally, the series for the `SKLearnModel` to predict. Must be specified if `is_training = True`.
-        Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
-    past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike the
-        `target_series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`. Can be
-        specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
-    future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs. Can be specified as either a `TimeSeries` or as a `Sequence[TimeSeries]`.
-    lags
-        Optionally, the lags of the target series to be used as (autoregressive) features. If not specified,
-        autoregressive features will *not* be added to `X`. Each lag value is assumed to be negative (e.g.
-        `lags = [-3, -1]` will extract `target_series` values which are 3 time steps and 1 time step away from
-        the current value). If the lags are provided as a dictionary, the lags values are specific to each
-        component in the target series.
-    lags_past_covariates
-        Optionally, the lags of `past_covariates` to be used as features. Like `lags`, each lag value is assumed to
-        be less than or equal to -1. If the lags are provided as a dictionary, the lags values are specific to each
-        component in the past covariates series.
-    lags_future_covariates
-        Optionally, the lags of `future_covariates` to be used as features. Unlike `lags` and
-        `lags_past_covariates`, `lags_future_covariates` values can be positive (i.e. use values *after* time `t`
-        to predict target at time `t`), zero (i.e. use values *at* time `t` to predict target at time `t`), and/or
-        negative (i.e. use values *before* time `t` to predict target at time `t`). If `output_chunk_shift > 0`, the
-        lags are relative to the first time step of the shifted output chunk. If the lags are provided as
-        a dictionary, the lags values are specific to each component in the future covariates series.
-    output_chunk_length
-        Optionally, the number of time steps ahead into the future the `SKLearnModel` is to predict. Must
-        best specified if `is_training = True`.
-    output_chunk_shift
-        Optionally, the number of time steps to shift the output chunk ahead into the future.
-    uses_static_covariates
-        Whether the model uses/expects static covariates. If `True`, it enforces that static covariates must
-        have identical shapes across all target series.
-    last_static_covariates_shape
-        Optionally, the last observed shape of the static covariates. This is ``None`` before fitting, or when
-        `uses_static_covariates` is ``False``.
-    max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
-    multi_models
-        Optionally, specifies whether the `SKLearnModel` predicts multiple time steps into the future. If `True`,
-        then the `SKLearnModel` is assumed to predict all time steps from time `t` to `t+output_chunk_length`.
-        If `False`, then the `SKLearnModel` is assumed to predict *only* the time step at `t+output_chunk_length`.
-        This input is ignored if `is_training = False`.
-    check_inputs
-        Optionally, specifies that the `lags_\*` and `series_\*` inputs should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity (e.g. inside the `__init__` of a class), otherwise
-        should be set to `True`.
-    use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details.
-    is_training
-        Optionally, specifies whether the constructed lagged data are to be used for training an `SKLearnModel`
-        (i.e. `is_training = True`), or for generating predictions from an already-trained `SKLearnModel` (i.e.
-        `is_training = False`). If `is_training = True`, `target_series` and `output_chunk_length` must be specified,
-        the `multi_models` input is utilised, and a label array `y` is returned. Conversely, if `is_training = False`,
-        then `target_series` and `output_chunk_length` do not need to be specified, the `multi_models` input is ignored,
-        and the returned `y` value is `None`.
-    concatenate
-        Optionally, specifies that `X` and `y` should both be returned as single `np.ndarray`s, instead of as
-        a `Sequence[np.ndarray]`. If each series input is specified as a `Sequence[TimeSeries]` and
-        `concatenate = False`, `X` and `y` will be lists whose `i`th element corresponds to the feature matrix or label
-        array formed by the `i`th `TimeSeries` in each `Sequence[TimeSeries]` input. Conversely, if `concatenate = True`
-        when `Sequence[TimeSeries]` are provided, then `X` and `y` will be arrays created by concatenating all
-        feature/label arrays formed by each `TimeSeries` along the `0`th axis. Note that `times` is still returned as
-        `Sequence[pd.Index]`, even when `concatenate = True`.
-    sample_weight
-        Optionally, some sample weights to apply to the target `series` labels. They are applied per observation,
-        per label (each step in `output_chunk_length`), and per component.
-        If a series or sequence of series, then those weights are used. If the weight series only have a single
-        component / column, then the weights are applied globally to all components in `series`. Otherwise, for
-        component-specific weights, the number of components must match those of `series`.
-        If a string, then the weights are generated using built-in weighting functions. The available options are
-        `"linear"` or `"exponential"` decay - the further in the past, the lower the weight. The weights are
-        computed globally based on the length of the longest series in `series`. Then for each series, the weights
-        are extracted from the end of the global weights. This gives a common time weighting across all series.
-    stride
-        The number of time steps between consecutive samples, applied starting from the end of the series. This should
-        be used with caution as it might introduce bias in the forecasts.
-    show_warnings
-        Whether to show warnings.
-
-    Returns
-    -------
-    X
-        The constructed features array(s), with shape `(n_observations, n_lagged_features, n_samples)`.
-        If the series inputs were specified as `Sequence[TimeSeries]` and `concatenate = False`, then `X`
-        is returned as a `Sequence[np.array]`; otherwise, `X` is returned as a single `np.array`.
-    y
-        The constructed labels array. If `multi_models = True`, then `y` is a
-        `(n_observations, output_chunk_length, n_samples)`-shaped array; conversely, if
-        `multi_models =  False`, then `y` is a `(n_observations, 1, n_samples)`-shaped array.
-        If the series inputs were specified as `Sequence[TimeSeries]` and `concatenate = False`, then `y`
-        is returned as a `Sequence[np.array]`; otherwise, `y` is returned as a single `np.array`.
-    times
-        The `time_index` of each observation in `X` and `y`, returned as a `Sequence` of `pd.Index`es.
-        If the series inputs were specified as `Sequence[TimeSeries]`, then the `i`th list element
-        gives the times of those observations formed using the `i`th `TimeSeries` object in each
-        `Sequence`. Otherwise, if the series inputs were specified as `TimeSeries`, the only
-        element is the times of those observations formed from the lone `TimeSeries` inputs.
-    last_static_covariates_shape
-        The last observed shape of the static covariates. This is ``None`` when `uses_static_covariates`
-        is ``False``.
-    sample_weight
-        The weights to apply to each observation in `X` and output step `y`, returned as a `Sequence` of `np.ndarray`.
-
-    Raises
-    ------
-    ValueError
-        If the specified time series do not share any times for which features (and labels if `is_training = True`) can
-        be constructed.
-    ValueError
-        If no lags are specified, or if any of the specified lag values are non-negative.
-    ValueError
-        If any of the series are too short to create features and/or labels for the requested lags and
-        `output_chunk_length` values.
-    ValueError
-        If `target_series` and/or `output_chunk_length` are *not* specified when `is_training = True`.
-    ValueError
-        If the provided series do not share the same type of `time_index` (e.g. `target_series` uses a
-        pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
-
-    References
-    ----------
-    .. [1] https://otexts.com/fpp2/AR.html#AR
-    .. [2] https://unit8.com/resources/time-series-forecasting-using-past-and-future-external-data-with-darts/
-
-    See Also
-    --------
-        tabularization.create_lagged_component_names : return the lagged features names as a list of strings.
-
+    This is the implementation of :meth:`~darts.utils.data.tabularization.tabularizer.Tabularizer.create_lagged_data`;
+    see its documentation for the parameters and the structure of the output.
     """
-    if is_training and (target_series is None):
-        raise_log(
-            ValueError("Must specify `target_series` if `is_training = True`."),
-        )
+    if not tabularizer.is_fitted:
+        raise_log(ValueError("`Tabularizer` must be fitted before tabularization."))
+
+    if series is None:
+        raise_log(ValueError(f"`{SERIES_KIND_KEYS[TARGET]}` must be provided."))
 
     # ensure list of TimeSeries format
-    target_series = series2seq(target_series)
+    series = series2seq(series)
     past_covariates = series2seq(past_covariates)
     future_covariates = series2seq(future_covariates)
 
     seq_ts_lens = [
         len(seq_ts)
-        for seq_ts in (target_series, past_covariates, future_covariates)
+        for seq_ts in (series, past_covariates, future_covariates)
         if seq_ts is not None
     ]
     seq_ts_lens = set(seq_ts_lens)
@@ -332,39 +138,44 @@ def create_lagged_data(
         )
 
     # process / check sample weight and generate series in case of built-in weight generator
-    sample_weight = _process_sample_weight(sample_weight, target_series)
+    sample_weight = _process_sample_weight(sample_weight, series)
 
     lags_passed_as_dict = any(
-        isinstance(lags_, dict)
-        for lags_ in [lags, lags_past_covariates, lags_future_covariates]
+        tabularizer.is_component_specific(kind) for kind in lag_kinds()
     )
     if (not use_moving_windows) and lags_passed_as_dict:
+        received = []
+        for kind in lag_kinds():
+            lags_i = tabularizer.lags_for(kind)
+            if lags_i is None:
+                received.append(None)
+            elif lags_i.is_component_specific:
+                received.append({
+                    component: list(values)
+                    for component, values in lags_i.component_lags.items()
+                })
+            else:
+                received.append(list(lags_i.shared))
         raise_log(
             ValueError(
-                "`use_moving_windows=False` is not supported when any of the lags is provided as a dictionary. "
-                f"Received: {[lags, lags_past_covariates, lags_future_covariates]}."
+                "`use_moving_windows=False` is not supported when any of the lags is "
+                f"provided as a dictionary. Received: {received}."
             ),
         )
 
-    if max_samples_per_ts is None:
-        max_samples_per_ts = inf
-
     # expected dimensions; all series must share the same number of components
     dims_expected = {
-        _TARGET: target_series[0].width if target_series else None,
-        _PAST_COV: past_covariates[0].width if past_covariates else None,
-        _FUTURE_COV: future_covariates[0].width if future_covariates else None,
+        TARGET: series[0].width,
+        PAST_COV: past_covariates[0].width if past_covariates else None,
+        FUTURE_COV: future_covariates[0].width if future_covariates else None,
     }
 
     # lags are identical for multiple series: pre-compute lagged features and reordered lagged features
-    lags_extract, lags_order = _get_lagged_indices(
-        lags,
-        lags_past_covariates,
-        lags_future_covariates,
-    )
+    lags_extract, lags_order = _get_lagged_indices(tabularizer)
+
     X, y, times, sample_weights = [], [], [], []
     for i in range(max(seq_ts_lens)):
-        target_i = target_series[i] if target_series else None
+        target_i = series[i]
         past_i = past_covariates[i] if past_covariates else None
         future_i = future_covariates[i] if future_covariates else None
         sample_weight_i = sample_weight[i] if sample_weight else None
@@ -372,13 +183,14 @@ def create_lagged_data(
 
         # ensure all series types have the same number of components
         shape_error_msg = []
-        for ts, ts_name in zip(
+        for ts, kind in zip(
             [target_i, past_i, future_i],
-            [_TARGET, _PAST_COV, _FUTURE_COV],
+            lag_kinds(),
         ):
-            if ts is not None and ts.width != dims_expected[ts_name]:
+            kind: LagsKind
+            if ts is not None and ts.width != dims_expected[kind]:
                 shape_error_msg.append(
-                    f"({dims_expected[ts_name]}, {ts.width}, ...) {ts_name} components"
+                    f"({dims_expected[kind]}, {ts.width}, ...) `{SERIES_KIND_KEYS[kind]}` components"
                 )
         if shape_error_msg:
             raise_log(
@@ -399,19 +211,14 @@ def create_lagged_data(
             )
         if use_moving_windows and series_equal_freq:
             X_i, y_i, times_i, weights_i = _create_lagged_data_by_moving_window(
-                target_series=target_i,
-                output_chunk_length=output_chunk_length,
-                output_chunk_shift=output_chunk_shift,
+                series=target_i,
                 past_covariates=past_i,
                 future_covariates=future_i,
                 sample_weight=sample_weight_i,
-                lags=lags,
-                lags_past_covariates=lags_past_covariates,
-                lags_future_covariates=lags_future_covariates,
+                tabularizer=tabularizer,
                 lags_extract=lags_extract,
                 lags_order=lags_order,
                 max_samples_per_ts=max_samples_per_ts,
-                multi_models=multi_models,
                 check_inputs=check_inputs,
                 is_training=is_training,
                 stride=stride,
@@ -419,27 +226,21 @@ def create_lagged_data(
             )
         else:
             X_i, y_i, times_i, weights_i = _create_lagged_data_by_intersecting_times(
-                target_series=target_i,
-                output_chunk_length=output_chunk_length,
-                output_chunk_shift=output_chunk_shift,
+                series=target_i,
                 past_covariates=past_i,
                 future_covariates=future_i,
                 sample_weight=sample_weight_i,
-                lags=lags,
-                lags_past_covariates=lags_past_covariates,
-                lags_future_covariates=lags_future_covariates,
+                tabularizer=tabularizer,
                 max_samples_per_ts=max_samples_per_ts,
-                multi_models=multi_models,
                 check_inputs=check_inputs,
                 is_training=is_training,
                 stride=stride,
                 show_warnings=show_warnings,
             )
-        X_i, last_static_covariates_shape = add_static_covariates_to_lagged_data(
+        X_i = _add_static_covariates_to_lagged_data(
             features=X_i,
-            target_series=target_i,
-            uses_static_covariates=uses_static_covariates,
-            last_shape=last_static_covariates_shape,
+            series=target_i,
+            tabularizer=tabularizer,
         )
         X.append(X_i)
         y.append(y_i)
@@ -449,324 +250,46 @@ def create_lagged_data(
 
     if concatenate:
         X = np.concatenate(X, axis=0)
+
+    feature_names = list(tabularizer.feature_names)
+    label_names = list(tabularizer.label_names)
+
     if not is_training:
-        y = None
-    elif concatenate:
+        return LaggedInferenceData(
+            X=X,
+            times=times,
+            feature_names=feature_names,
+            label_names=label_names,
+        )
+
+    if concatenate:
         y = np.concatenate(y, axis=0)
 
     if sample_weights and concatenate:
         sample_weights = np.concatenate(sample_weights, axis=0)
     elif not sample_weights:
         sample_weights = None
-    return X, y, times, last_static_covariates_shape, sample_weights
 
-
-def create_lagged_training_data(
-    target_series: TimeSeriesLike,
-    output_chunk_length: int,
-    output_chunk_shift: int,
-    past_covariates: TimeSeriesLike | None = None,
-    future_covariates: TimeSeriesLike | None = None,
-    lags: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    uses_static_covariates: bool = True,
-    last_static_covariates_shape: tuple[int, int] | None = None,
-    max_samples_per_ts: int | None = None,
-    multi_models: bool = True,
-    check_inputs: bool = True,
-    use_moving_windows: bool = True,
-    concatenate: bool = True,
-    stride: int = 1,
-    sample_weight: TimeSeries | str | None = None,
-) -> tuple[
-    ArrayOrArraySequence,
-    None | ArrayOrArraySequence,
-    Sequence[pd.Index],
-    tuple[int, int] | None,
-    ArrayOrArraySequence | None,
-]:
-    """
-    Creates the features array `X` and labels array `y` to train a lagged-variables `SKLearnModel` (e.g. an
-    `sklearn` model); the time index values of each observation is also returned.
-
-    Notes
-    -----
-    This function is simply a wrapper around `create_lagged_data`; for further details on the structure of `X`, please
-    refer to `help(create_lagged_data)`.
-
-    Parameters
-    ----------
-    target_series
-        The series for the `SKLearnModel` to predict.
-    output_chunk_length
-        The number of time steps ahead into the future the `SKLearnModel` is to predict.
-    output_chunk_shift
-        Optionally, the number of time steps to shift the output chunk ahead into the future.
-    past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike the
-        `target_series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`.
-    future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs.
-    lags
-        Optionally, the lags of the target series to be used as (autoregressive) features. If not specified,
-        autoregressive features will *not* be added to `X`. Each lag value is assumed to be negative (e.g.
-        `lags = [-3, -1]` will extract `target_series` values which are 3 time steps and 1 time step away from
-        the current value). If the lags are provided as a dictionary, the lags values are specific to each
-        component in the target series.
-    lags_past_covariates
-        Optionally, the lags of `past_covariates` to be used as features. Like `lags`, each lag value is assumed to
-        be less than or equal to -1. If the lags are provided as a dictionary, the lags values are specific to each
-        component in the past covariates series.
-    lags_future_covariates
-        Optionally, the lags of `future_covariates` to be used as features. Unlike `lags` and `lags_past_covariates`,
-        `lags_future_covariates` values can be positive (i.e. use values *after* time `t` to predict target at
-        time `t`), zero (i.e. use values *at* time `t` to predict target at time `t`), and/or negative (i.e. use values
-        *before* time `t` to predict target at time `t`). If the lags are provided as a dictionary, the lags values
-        are specific to each component in the future covariates series.
-    uses_static_covariates
-        Whether the model uses/expects static covariates. If `True`, it enforces that static covariates must
-        have identical shapes across all target series.
-    last_static_covariates_shape
-        Optionally, the last observed shape of the static covariates. This is ``None`` before fitting, or when
-        `uses_static_covariates` is ``False``.
-    max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
-    multi_models
-        Optionally, specifies whether the `SKLearnModel` predicts multiple time steps into the future. If `True`,
-        then the `SKLearnModel` is assumed to predict all time steps from time `t` to `t+output_chunk_length`.
-        If `False`, then the `SKLearnModel` is assumed to predict *only* the time step at `t+output_chunk_length`.
-    check_inputs
-        Optionally, specifies that the `lags_*` and `series_*` inputs should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity (e.g. inside the `__init__` of a class), otherwise
-        should be set to `True`.
-    use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details.
-    concatenate
-        Optionally, specifies that `X` and `y` should both be returned as single `np.ndarray`s, instead of as
-        a `Sequence[np.ndarray]`. If each series input is specified as a `Sequence[TimeSeries]` and
-        `concatenate = False`, `X` and `y` will be lists whose `i`th element corresponds to the feature matrix or label
-        array formed by the `i`th `TimeSeries` in each `Sequence[TimeSeries]` input. Conversely, if `concatenate = True`
-        when `Sequence[TimeSeries]` are provided, then `X` and `y` will be arrays created by concatenating all
-        feature/label arrays formed by each `TimeSeries` along the `0`th axis. Note that `times` is still returned as
-        `Sequence[pd.Index]`, even when `concatenate = True`.
-    stride
-        The number of time steps between consecutive samples, applied starting from the end of the series. This should
-        be used with caution as it might introduce bias in the forecasts.
-    sample_weight
-        Optionally, some sample weights to apply to the target `series` labels. They are applied per observation,
-        per label (each step in `output_chunk_length`), and per component.
-        If a series or sequence of series, then those weights are used. If the weight series only have a single
-        component / column, then the weights are applied globally to all components in `series`. Otherwise, for
-        component-specific weights, the number of components must match those of `series`.
-        If a string, then the weights are generated using built-in weighting functions. The available options are
-        `"linear"` or `"exponential"` decay - the further in the past, the lower the weight. The weights are
-        computed globally based on the length of the longest series in `series`. Then for each series, the weights
-        are extracted from the end of the global weights. This gives a common time weighting across all series.
-
-    Returns
-    -------
-    X
-        The constructed features array(s), with shape `(n_observations, n_lagged_features, n_samples)`.
-        If the series inputs were specified as `Sequence[TimeSeries]` and `concatenate = False`, then `X`
-        is returned as a `Sequence[np.array]`; otherwise, `X` is returned as a single `np.array`.
-    y
-        The constructed labels array. If `multi_models = True`, then `y` is a
-        `(n_observations, output_chunk_length, n_samples)`-shaped array; conversely, if
-        `multi_models =  False`, then `y` is a `(n_observations, 1, n_samples)`-shaped array.
-        If the series inputs were specified as `Sequence[TimeSeries]` and `concatenate = False`, then `y`
-        is returned as a `Sequence[np.array]`; otherwise, `y` is returned as a single `np.array`.
-    times
-        The `time_index` of each observation in `X` and `y`, returned as a `Sequence` of `pd.Index`es.
-        If the series inputs were specified as `Sequence[TimeSeries]`, then the `i`th list element
-        gives the times of those observations formed using the `i`th `TimeSeries` object in each
-        `Sequence`. Otherwise, if the series inputs were specified as `TimeSeries`, the only
-        element is the times of those observations formed from the lone `TimeSeries` inputs.
-    sample_weight
-        The weights to apply to each observation in `X` and output step `y`, returned as a `Sequence` of `np.ndarray`.
-
-    Raises
-    ------
-    ValueError
-        If the specified time series do not share any times for which features and labels can be constructed.
-    ValueError
-        If no lags are specified, or if any of the specified lag values are non-negative.
-    ValueError
-        If any of the series are too short to create features and labels for the requested lags and
-        `output_chunk_length` values.
-    ValueError
-        If the provided series do not share the same type of `time_index` (e.g. `target_series` uses a
-        pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
-    """
-    return create_lagged_data(
-        target_series=target_series,
-        past_covariates=past_covariates,
-        future_covariates=future_covariates,
-        lags=lags,
-        lags_past_covariates=lags_past_covariates,
-        lags_future_covariates=lags_future_covariates,
-        output_chunk_length=output_chunk_length,
-        output_chunk_shift=output_chunk_shift,
-        uses_static_covariates=uses_static_covariates,
-        last_static_covariates_shape=last_static_covariates_shape,
-        max_samples_per_ts=max_samples_per_ts,
-        multi_models=multi_models,
-        check_inputs=check_inputs,
-        use_moving_windows=use_moving_windows,
-        is_training=True,
-        concatenate=concatenate,
-        stride=stride,
-        sample_weight=sample_weight,
+    return LaggedTrainingData(
+        X=X,
+        y=y,
+        times=times,
+        sample_weights=sample_weights,
+        feature_names=feature_names,
+        label_names=label_names,
     )
 
 
-def create_lagged_prediction_data(
-    target_series: TimeSeriesLike | None = None,
-    past_covariates: TimeSeriesLike | None = None,
-    future_covariates: TimeSeriesLike | None = None,
-    lags: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    uses_static_covariates: bool = True,
-    last_static_covariates_shape: tuple[int, int] | None = None,
-    max_samples_per_ts: int | None = None,
-    check_inputs: bool = True,
-    use_moving_windows: bool = True,
-    concatenate: bool = True,
-    stride: int = 1,
-    show_warnings: bool = True,
-) -> tuple[ArrayOrArraySequence, Sequence[pd.Index]]:
-    """
-    Creates the features array `X` to produce a series of prediction from an already-trained `SKLearnModel`; the
-    time index values of each observation is also returned.
-
-    Notes
-    -----
-    This function is simply a wrapper around `create_lagged_data`; for further details on the structure of `X`, please
-    refer to `help(create_lagged_data)`.
-
-    Parameters
-    ----------
-    target_series
-        Optionally, the series for the `SKLearnModel` to predict.
-    past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike the
-        `target_series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`.
-    future_covariates
-        Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
-        use as inputs.
-    lags
-        Optionally, the lags of the target series to be used as (autoregressive) features. If not specified,
-        autoregressive features will *not* be added to `X`. Each lag value is assumed to be negative (e.g.
-        `lags = [-3, -1]` will extract `target_series` values which are 3 time steps and 1 time step away from
-        the current value). If the lags are provided as a dictionary, the lags values are specific to each
-        component in the target series.
-    lags_past_covariates
-        Optionally, the lags of `past_covariates` to be used as features. Like `lags`, each lag value is assumed to
-        be less than or equal to -1. If the lags are provided as a dictionary, the lags values are specific to each
-        component in the past covariates series.
-    lags_future_covariates
-        Optionally, the lags of `future_covariates` to be used as features. Unlike `lags` and `lags_past_covariates`,
-        `lags_future_covariates` values can be positive (i.e. use values *after* time `t` to predict target at
-        time `t`), zero (i.e. use values *at* time `t` to predict target at time `t`), and/or negative (i.e. use
-        values *before* time `t` to predict target at time `t`). If the lags are provided as a dictionary, the lags
-        values are specific to each component in the future covariates series.
-    uses_static_covariates
-        Whether the model uses/expects static covariates. If `True`, it enforces that static covariates must
-        have identical shapes across all target series.
-    last_static_covariates_shape
-        Optionally, the last observed shape of the static covariates. This is ``None`` before fitting, or when
-        `uses_static_covariates` is ``False``.
-    max_samples_per_ts
-        Optionally, the maximum number of samples to be drawn for training/validation; only the most recent
-        samples are kept. In theory, specifying a smaller `max_samples_per_ts` should reduce computation time,
-        especially in cases where many observations could be generated.
-    check_inputs
-        Optionally, specifies that the `lags_*` and `series_*` inputs should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity (e.g. inside the `__init__` of a class), otherwise
-        should be set to `True`.
-    use_moving_windows
-        Optionally, specifies that the 'moving window' method should be used to construct `X` and `y` if all
-        provided series are of the same frequency. If `use_moving_windows = False`, the 'time intersection' method
-        will always be used, even when all provided series are of the same frequency. In general, setting
-        to `True` results in faster tabularization at the potential cost of higher memory usage. See Notes for further
-        details.
-    concatenate
-        Optionally, specifies that `X` should be returned as a single `np.ndarray`, instead of as a
-        `Sequence[np.ndarray]`. If each series input is specified as a `Sequence[TimeSeries]` and `concatenate = False`,
-        `X` will be a list whose `i`th element corresponds to the feature matrix or label array formed by the `i`th
-        `TimeSeries` in each `Sequence[TimeSeries]` input. Conversely, if `concatenate = True` when
-        `Sequence[TimeSeries]` are provided, then `X` will be an array created by concatenating all feature
-        arrays formed by each `TimeSeries` along the `0`th axis. Note that `times` is still returned as
-        `Sequence[pd.Index]`, even when `concatenate = True`.
-    stride
-        The number of time steps between consecutive samples applied, starting from the end of the series. This should
-        be used with caution as it will cause gaps in the forecasts.
-    show_warnings
-        Whether to show warnings.
-
-    Returns
-    -------
-    X
-        The constructed features array(s), with shape `(n_observations, n_lagged_features, n_samples)`.
-        If the series inputs were specified as `Sequence[TimeSeries]` and `concatenate = False`, then `X`
-        is returned as a `Sequence[np.array]`; otherwise, `X` is returned as a single `np.array`.
-    times
-        The `time_index` of each observation in `X` and `y`, returned as a `Sequence` of `pd.Index`es.
-        If the series inputs were specified as `Sequence[TimeSeries]`, then the `i`th list element
-        gives the times of those observations formed using the `i`th `TimeSeries` object in each
-        `Sequence`. Otherwise, if the series inputs were specified as `TimeSeries`, the only
-        element is the times of those observations formed from the lone `TimeSeries` inputs.
-
-    Raises
-    ------
-    ValueError
-        If the specified time series do not share any times for which features can be constructed.
-    ValueError
-        If no lags are specified, or if any of the specified lag values are non-negative.
-    ValueError
-        If any of the series are too short to create features for the requested lag values.
-    ValueError
-        If the provided series do not share the same type of `time_index` (e.g. `target_series` uses a
-        pd.RangeIndex, but `future_covariates` uses a `pd.DatetimeIndex`).
-    """
-    X, _, times, _, _ = create_lagged_data(
-        target_series=target_series,
-        past_covariates=past_covariates,
-        future_covariates=future_covariates,
-        lags=lags,
-        lags_past_covariates=lags_past_covariates,
-        lags_future_covariates=lags_future_covariates,
-        uses_static_covariates=uses_static_covariates,
-        last_static_covariates_shape=last_static_covariates_shape,
-        max_samples_per_ts=max_samples_per_ts,
-        check_inputs=check_inputs,
-        use_moving_windows=use_moving_windows,
-        is_training=False,
-        concatenate=concatenate,
-        stride=stride,
-        show_warnings=show_warnings,
-    )
-    return X, times
-
-
-def add_static_covariates_to_lagged_data(
-    features: np.ndarray | Sequence[np.ndarray],
-    target_series: TimeSeriesLike,
-    uses_static_covariates: bool = True,
-    last_shape: tuple[int, int] | None = None,
-) -> np.ndarray | Sequence[np.ndarray]:
+def _add_static_covariates_to_lagged_data(
+    features: np.ndarray | list[np.ndarray],
+    series: TimeSeriesLike,
+    tabularizer: Tabularizer,
+) -> np.ndarray | list[np.ndarray]:
     """
     Add static covariates to the features' table for SKLearnModels.
-    If `uses_static_covariates=True`, all target series used in `fit()` and `predict()` must have static
-    covariates with identical dimensionality. Otherwise, will not consider static covariates.
+    Only effective with `tabularizer.use_static_covariates == True` and if the series at tabularizer fitting time
+    had static covariates `tabularizer.static_covariates_shape is not None`.
+    Series used in `fit()` and `predict()` must have static covariates with identical dimensionality.
 
     The static covariates are added to the right of the lagged features following the convention:
     with a 2 component series, and 2 static covariates per component:
@@ -783,242 +306,66 @@ def add_static_covariates_to_lagged_data(
         The features' numpy array(s) to which the static covariates will be added. Can either be a lone feature
         matrix or a `Sequence` of feature matrices; in the latter case, static covariates will be appended to
         each feature matrix in this `Sequence`.
-    target_series
+    series
         The target series from which to read the static covariates.
-    uses_static_covariates
-        Whether the model uses/expects static covariates. If `True`, it enforces that static covariates must
-        have identical shapes across all of target series.
-    last_shape
-        Optionally, the last observed shape of the static covariates. This is ``None`` before fitting, or when
-        `uses_static_covariates` is ``False``.
+    tabularizer
+        A fitted `Tabularizer`.
 
     Returns
     -------
-    (features, last_shape)
+    features
         The features' array(s) with appended static covariates columns. If the `features` input was passed as a
         `Sequence` of `np.array`s, then a `Sequence` is also returned; if `features` was passed as an `np.array`,
         a `np.array` is returned.
-        `last_shape` is the shape of the static covariates.
-
     """
-    # uses_static_covariates=True enforces that all series must have static covs of same dimensionality
-    if not uses_static_covariates:
-        return features, last_shape
+    # last_shape = None: either `use_static_covariates=False` or the series at fitting time had no static covariates
+    last_shape = tabularizer.static_covariates_shape
+    if last_shape is None:
+        return features
 
-    input_not_list = not isinstance(features, Sequence)
+    input_not_list = isinstance(features, np.ndarray)
     if input_not_list:
         features = [features]
-    target_series = series2seq(target_series)
+    series = series2seq(series)
 
     # go through series, check static covariates, and stack them to the right of the lagged features
     # try to abort early in case there is a mismatch in static covariates
-    for idx, ts in enumerate(target_series):
-        if not ts.has_static_covariates:
+    for idx, ts in enumerate(series):
+        static_covs = ts.static_covariates
+        if static_covs is None:
             raise_log(
                 ValueError(
                     "Static covariates mismatch across the sequence of target series. Some of the series "
                     "contain static covariates and others do not."
                 ),
             )
-        else:
-            if last_shape is None:
-                last_shape = ts.static_covariates.shape
-            if ts.static_covariates.shape != last_shape:
-                raise_log(
-                    ValueError(
-                        "Static covariates dimension mismatch across the sequence of target series. The static "
-                        "covariates must have the same number of columns and rows across all target series."
-                    ),
-                )
-            # flatten static covariates along columns -> results in [scov0_comp0, scov0_comp1, scov1_comp0, ...]
-            static_covs = ts.static_covariates.values.flatten(order="F")
-            # we stack the static covariates to the right of lagged features
-            # the broadcasting repeats the static covariates along axis=0 to match the number of feature rows
-            shape_out = (
-                (len(features[idx]), len(static_covs))
-                if len(features[idx].shape) == 2
-                else (len(features[idx]), len(static_covs), 1)
+        elif static_covs.shape != last_shape:
+            raise_log(
+                ValueError(
+                    "Static covariates dimension mismatch across the sequence of target series. The static "
+                    "covariates must have the same number of columns and rows across all target series."
+                ),
             )
-            features[idx] = np.hstack([
-                features[idx],
-                np.broadcast_to(static_covs, shape_out[:2]).reshape(shape_out),
-            ])
+        # flatten static covariates along columns -> results in [scov0_comp0, scov0_comp1, scov1_comp0, ...]
+        static_covs = static_covs.values.flatten(order="F")
+        # we stack the static covariates to the right of lagged features
+        # the broadcasting repeats the static covariates along axis=0 to match the number of feature rows
+        shape_out = (
+            (len(features[idx]), len(static_covs))
+            if len(features[idx].shape) == 2
+            else (len(features[idx]), len(static_covs), 1)
+        )
+        features[idx] = np.hstack([
+            features[idx],
+            np.broadcast_to(static_covs, shape_out[:2]).reshape(shape_out),
+        ])
 
     if input_not_list:
         features = features[0]
-    return features, last_shape
+    return features
 
 
-def create_lagged_component_names(
-    target_series: TimeSeriesLike | None = None,
-    past_covariates: TimeSeriesLike | None = None,
-    future_covariates: TimeSeriesLike | None = None,
-    lags: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    output_chunk_length: int = 1,
-    concatenate: bool = True,
-    use_static_covariates: bool = False,
-) -> tuple[list[str], list[str]]:
-    """
-    Helper function called to retrieve the name of the features and labels arrays created with
-    `create_lagged_data()`. The order of the features is the following:
-
-    Along the `n_lagged_features` axis, `X` has the following structure:
-
-    .. highlight:: md
-    .. code-block:: md
-
-        lagged_target | lagged_past_covariates | lagged_future_covariates | static covariates
-    ..
-
-    For `*_lags=[-2,-1]` and `*_series.n_components = 2` (lags shared across all the components),
-    each `lagged_*` has the following structure (grouped by lags):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        comp0_*_lag-2 | comp1_*_lag-2 | comp0_*_lag_-1 | comp1_*_lag-1
-    ..
-
-    For `*_lags={'comp0':[-3, -1], 'comp1':[-5, -3]}` and `*_series.n_components = 2` (component-
-    specific lags), each `lagged_*` has the following structure (sorted by lags, then by components):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        comp1_*_lag-5 | comp0_*_lag-3 | comp1_*_lag_-3 | comp0_*_lag-1
-    ..
-
-    and for static covariates (2 static covariates acting on 2 target components):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        cov0_*_target_comp0 | cov0_*_target_comp1 | cov1_*_target_comp0 | cov1_*_target_comp1
-    ..
-
-    Along the `n_lagged_labels` axis, `y` has the following structure (for `output_chunk_length=4` and
-    `target_series.n_components=2`):
-
-    .. highlight:: md
-    .. code-block:: md
-
-        comp0_target_lag0 | comp1_target_lag0 | ... | comp0_target_lag3 | comp1_target_lag3
-    ..
-
-    Note : will only use the component names of the first series from `target_series`, `past_covariates`,
-    `future_covariates`, and static_covariates.
-
-    The naming convention for target, past and future covariates lags is: ``"{name}_{type}_lag{i}"``, where:
-
-    - ``{name}`` the component name of the (first) series
-    - ``{type}`` is the feature type, one of "target", "pastcov", and "futcov"
-    - ``{i}`` is the lag value
-
-    The naming convention for static covariates is: ``"{name}_statcov_target_{comp}"``, where:
-
-    - ``{name}`` the static covariate name of the (first) series
-    - ``{comp}`` the target component name of the (first) that the static covariate act on. If the static
-      covariate acts globally on a multivariate target series, will show "global_components".
-
-    The naming convention for labels is: ``"{name}_target_hrz{i}"``, where:
-
-    - ``{name}`` the component name of the (first) series
-    - ``{i}`` is the step in the forecast horizon
-
-    Returns
-    -------
-    features_cols_name
-        The names of the lagged features in the `X` array generated by `create_lagged_data()`
-        as a `List[str]`. If `concatenate=True`, also contains the columns names for
-        the `y` array (on the right).
-    labels_cols_name
-        The names of the lagged features in the `y` array generated by `create_lagged_data()`
-         as a `List[str]`.
-
-    See Also
-    --------
-        tabularization.create_lagged_data : generate the lagged features and labels as (list of) Arrays.
-    """
-    target_series = series2seq(target_series)
-    past_covariates = series2seq(past_covariates)
-    future_covariates = series2seq(future_covariates)
-
-    lagged_feature_names = []
-    label_feature_names = []
-    for variate, variate_lags, variate_type in zip(
-        [target_series, past_covariates, future_covariates],
-        [lags, lags_past_covariates, lags_future_covariates],
-        ["target", "pastcov", "futcov"],
-    ):
-        if variate is None:
-            continue
-
-        components = get_single_series(variate).components.tolist()
-        # target labels
-        if variate_type == "target":
-            label_feature_names = [
-                f"{name}_target_hrz{lag}"
-                for lag in range(output_chunk_length)
-                for name in components
-            ]
-
-        if variate_lags is None:
-            continue
-
-        if isinstance(variate_lags, dict):
-            if "default_lags" in variate_lags:
-                raise_log(
-                    ValueError(
-                        "All the lags must be explicitly defined, 'default_lags' is not allowed in the "
-                        "lags dictionary."
-                    ),
-                )
-
-            # combine all the lags and sort them in ascending order across all the components
-            comp_lags_reordered = np.concatenate([
-                np.array(variate_lags[comp_name], dtype=int) for comp_name in components
-            ]).argsort(**STABLE_SORT_KWARGS)
-            tmp_lagged_feats_names = []
-            for name in components:
-                tmp_lagged_feats_names += [
-                    f"{name}_{variate_type}_lag{lag}" for lag in variate_lags[name]
-                ]
-
-            # adding feats names reordered across components
-            lagged_feature_names += [
-                tmp_lagged_feats_names[idx] for idx in comp_lags_reordered
-            ]
-        else:
-            lagged_feature_names += [
-                f"{name}_{variate_type}_lag{lag}"
-                for lag in variate_lags
-                for name in components
-            ]
-
-    # static covariates
-    if use_static_covariates:
-        static_covs = get_single_series(target_series).static_covariates
-        # static covariate names
-        names = static_covs.columns.tolist()
-        # target components that the static covariates reference to
-        comps = static_covs.index.tolist()
-        lagged_feature_names += [
-            f"{name}_statcov_target_{comp}" for name in names for comp in comps
-        ]
-
-    if concatenate:
-        lagged_feature_names += label_feature_names
-
-    return lagged_feature_names, label_feature_names
-
-
-def _get_lagged_indices(
-    lags,
-    lags_past_covariates,
-    lags_future_covariates,
-):
+def _get_lagged_indices(tabularizer: Tabularizer):
     """Computes and returns:
 
     - the lagged feature indices for extraction from windows
@@ -1028,7 +375,8 @@ def _get_lagged_indices(
     """
     lags_extract = []
     lags_order = []
-    for lags_i in [lags, lags_past_covariates, lags_future_covariates]:
+    for kind in lag_kinds():
+        lags_i = tabularizer.lags_for(kind)
         if lags_i is None:
             lags_extract.append(None)
             lags_order.append(None)
@@ -1037,14 +385,17 @@ def _get_lagged_indices(
         # Within each window, the `-1` indexed value (i.e. the value at the very end of
         # the window) corresponds to time `t - min_lag_i`. The negative index of the time
         # `t + lag_i` within this window is, therefore, `-1 + lag_i + min_lag_i`:
-        if isinstance(lags_i, list):
-            lags_extract_i = np.array(lags_i, dtype=int)
+        if not lags_i.is_component_specific:
+            lags_extract_i = np.array(lags_i.shared, dtype=int)
             # Feats are already grouped by lags and ordered
             lags_order_i = slice(None)
         else:
             # Assume keys are in the same order as the series components
             # Lags are grouped by component, extracted from the same window
-            lags_extract_i = [np.array(c_lags, dtype=int) for c_lags in lags_i.values()]
+            lags_extract_i = [
+                np.array(c_lags, dtype=int)
+                for c_lags in lags_i.fitted_component_lags.values()
+            ]
             # Sort the lags across the components in ascending order
             lags_order_i = np.concatenate(lags_extract_i).argsort(**STABLE_SORT_KWARGS)
         lags_extract.append(lags_extract_i)
@@ -1053,19 +404,14 @@ def _get_lagged_indices(
 
 
 def _create_lagged_data_by_moving_window(
-    target_series: TimeSeries | None,
-    output_chunk_length: int,
-    output_chunk_shift: int,
+    series: TimeSeries,
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    lags: Sequence[int] | dict[str, list[int]] | None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None,
+    tabularizer: Tabularizer,
     lags_extract: list[np.ndarray | None],
     lags_order: list[np.ndarray | None],
     max_samples_per_ts: int | None,
-    multi_models: bool,
     check_inputs: bool,
     is_training: bool,
     stride: int,
@@ -1086,18 +432,17 @@ def _create_lagged_data_by_moving_window(
 
     Assumes that all the lags are sorted in ascending order.
     """
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
+    multi_models = tabularizer.multi_models
+
     feature_times, min_lags, max_lags = _get_feature_times(
-        target_series=target_series,
+        tabularizer,
+        series=series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
-        lags=lags,
-        lags_past_covariates=lags_past_covariates,
-        lags_future_covariates=lags_future_covariates,
-        output_chunk_length=output_chunk_length,
-        output_chunk_shift=output_chunk_shift,
         is_training=is_training,
         return_min_and_max_lags=True,
-        check_inputs=check_inputs,
         show_warnings=show_warnings,
     )
     if check_inputs:
@@ -1110,16 +455,16 @@ def _create_lagged_data_by_moving_window(
             raise_log(
                 ValueError("`stride` must be a positive integer greater than 0."),
             )
-    sample_weight_vals = _extract_sample_weight(sample_weight, target_series)
+    sample_weight_vals = _extract_sample_weight(sample_weight, series)
 
-    time_bounds = get_shared_times_bounds(*feature_times)
+    time_bounds = _get_shared_times_bounds(*feature_times)
     if time_bounds is None:
         raise_log(
             ValueError(
                 "Specified series do not share any common times for which features can be created."
             ),
         )
-    freq = _get_freqs(target_series, past_covariates, future_covariates)[0]
+    freq = _get_freqs(series, past_covariates, future_covariates)[0]
     if isinstance(time_bounds[0], int):
         # `stop` is exclusive, so need `+ freq` to include end-point:
         times = pd.RangeIndex(
@@ -1133,7 +478,7 @@ def _create_lagged_data_by_moving_window(
         # equivalent to times[::-stride][::-1]
         times = times[(len(times) - 1) % stride :: stride]
     num_samples = len(times)
-    if num_samples > max_samples_per_ts:
+    if max_samples_per_ts is not None and num_samples > max_samples_per_ts:
         times = times[-max_samples_per_ts:]
         num_samples = max_samples_per_ts
     # Time index of 'earliest' constructed observation:
@@ -1144,7 +489,7 @@ def _create_lagged_data_by_moving_window(
     target_start_time_idx = None
     for i, (series_i, lags_extract_i, lags_order_i, min_lag_i, max_lag_i) in enumerate(
         zip(
-            [target_series, past_covariates, future_covariates],
+            [series, past_covariates, future_covariates],
             lags_extract,
             lags_order,
             min_lags,
@@ -1173,7 +518,7 @@ def _create_lagged_data_by_moving_window(
                 :,
                 :,
             ]
-            windows = strided_moving_window(
+            windows = _strided_moving_window(
                 x=vals, window_len=window_len, stride=stride, axis=0, check_inputs=False
             )
 
@@ -1203,7 +548,7 @@ def _create_lagged_data_by_moving_window(
 
         # extract target labels and sample weights
         y_and_weights = []
-        for vals in [target_series.all_values(copy=False), sample_weight_vals]:
+        for vals in [series.all_values(copy=False), sample_weight_vals]:
             if vals is None:
                 y_and_weights.append(None)
                 continue
@@ -1217,7 +562,7 @@ def _create_lagged_data_by_moving_window(
                 :,
                 :,
             ]
-            windows = strided_moving_window(
+            windows = _strided_moving_window(
                 x=vals,
                 window_len=output_chunk_length,
                 stride=stride,
@@ -1279,17 +624,12 @@ def _extract_lagged_vals_from_windows(
 
 
 def _create_lagged_data_by_intersecting_times(
-    target_series: TimeSeries,
-    output_chunk_length: int,
-    output_chunk_shift: int,
+    series: TimeSeries,
     past_covariates: TimeSeries | None,
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
-    lags: Sequence[int] | None,
-    lags_past_covariates: Sequence[int] | None,
-    lags_future_covariates: Sequence[int] | None,
+    tabularizer: Tabularizer,
     max_samples_per_ts: int | None,
-    multi_models: bool,
     check_inputs: bool,
     is_training: bool,
     stride: int,
@@ -1301,7 +641,7 @@ def _create_lagged_data_by_intersecting_times(
     np.ndarray | None,
 ]:
     """
-    Helper function called by `_create_lagged_data` that computes `X`, `y`, and `times` by
+    Helper function called by `create_lagged_data` that computes `X`, `y`, and `times` by
     first finding the time points in each series that *could* be used to create features/labels,
     and then finding which of these 'available' times is shared by all specified series. The lagged
     values are then extracted by finding the index of each of these 'shared times' in each series,
@@ -1309,18 +649,17 @@ def _create_lagged_data_by_intersecting_times(
     `output_chunk_length` (if constructing `y`). This approach is used if we *cannot* assume that the
     specified series are of the same frequency.
     """
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
+    multi_models = tabularizer.multi_models
+
     feature_times, min_lags, _ = _get_feature_times(
-        target_series=target_series,
+        tabularizer,
+        series=series,
         past_covariates=past_covariates,
         future_covariates=future_covariates,
-        lags=lags,
-        lags_past_covariates=lags_past_covariates,
-        lags_future_covariates=lags_future_covariates,
-        output_chunk_length=output_chunk_length,
-        output_chunk_shift=output_chunk_shift,
         is_training=is_training,
         return_min_and_max_lags=True,
-        check_inputs=check_inputs,
         show_warnings=show_warnings,
     )
     if check_inputs:
@@ -1333,8 +672,8 @@ def _create_lagged_data_by_intersecting_times(
             raise_log(
                 ValueError("`stride` must be a positive integer greater than 0."),
             )
-    sample_weight_vals = _extract_sample_weight(sample_weight, target_series)
-    shared_times = get_shared_times(*feature_times, sort=True)
+    sample_weight_vals = _extract_sample_weight(sample_weight, series)
+    shared_times = _get_shared_times(*feature_times, sort=True)
     if shared_times is None:
         raise_log(
             ValueError(
@@ -1345,18 +684,30 @@ def _create_lagged_data_by_intersecting_times(
         # calculate the starting index so that the last element is included after applying the stride
         # equivalent to shared_times[::-stride][::-1]
         shared_times = shared_times[(len(shared_times) - 1) % stride :: stride]
-    if len(shared_times) > max_samples_per_ts:
+    if max_samples_per_ts is not None and len(shared_times) > max_samples_per_ts:
         shared_times = shared_times[-max_samples_per_ts:]
     X = []
     shared_time_idx = None
     label_shared_time_idx = None
-    for i, (series_i, lags_i, min_lag_i) in enumerate(
+    for i, (series_i, kind, min_lag_i) in enumerate(
         zip(
-            [target_series, past_covariates, future_covariates],
-            [lags, lags_past_covariates, lags_future_covariates],
+            [series, past_covariates, future_covariates],
+            lag_kinds(),
             min_lags,
         )
     ):
+        kind: LagsKind
+        lags_i = None
+        lags_object = tabularizer.lags_for(kind)
+        if lags_object is not None:
+            lags_i = lags_object.shared
+            if lags_i is None:  # pragma: no cover
+                raise_log(
+                    ValueError(
+                        "The time-intersection tabularization path does not support "
+                        "component-specific lags. Use `use_moving_windows=True` or shared lags."
+                    ),
+                )
         series_and_lags_specified = min_lag_i is not None
         is_target_series = is_training and (i == 0)
         if series_and_lags_specified or is_target_series:
@@ -1392,7 +743,7 @@ def _create_lagged_data_by_intersecting_times(
                 lagged_vals.shape[0], -1, lagged_vals.shape[-1]
             )
             X.append(lagged_vals)
-        # `target_series` indices required for creating labels:
+        # `series` indices required for creating labels:
         if is_target_series:
             label_shared_time_idx = shared_time_idx
     X = np.concatenate(X, axis=1)
@@ -1412,7 +763,7 @@ def _create_lagged_data_by_intersecting_times(
 
         # extract target labels and sample weights
         y_and_weights = []
-        for vals in [target_series.all_values(copy=False), sample_weight_vals]:
+        for vals in [series.all_values(copy=False), sample_weight_vals]:
             if vals is None:
                 y_and_weights.append(None)
                 continue
@@ -1429,64 +780,55 @@ def _create_lagged_data_by_intersecting_times(
 
 
 def _create_lagged_data_autoregression(
-    target_series: TimeSeriesLike,
+    series: TimeSeriesLike,
     t_pred: int,
-    shift: int,
     last_step_shift: int,
     series_matrix: np.ndarray,
     covariate_matrices: dict[str, np.ndarray],
-    lags: dict[str, list[int]],
-    component_lags: dict[str, dict[str, list[int]]],
-    relative_cov_lags: dict[str, np.ndarray],
-    uses_static_covariates: bool,
-    last_static_covariates_shape: tuple[int, int] | None,
+    tabularizer: Tabularizer,
     num_samples: int,
 ) -> np.ndarray:
     """Extract lagged data from target, past covariates and future covariates for auto-regression
     with SKLearnModels.
     """
-    series_length = len(target_series)
+    series_length = len(series)
+    shift = tabularizer.strategy.feature_lag_offset
     X = []
-    for series_type in ["target", "past", "future"]:
-        if series_type not in lags:
+    for series_type in lag_kinds():
+        lags = tabularizer.lags_for(series_type)
+        if lags is None:
             continue
 
         # extract series specific data
         values_matrix = (
-            series_matrix
-            if series_type == "target"
-            else covariate_matrices[series_type]
+            series_matrix if series_type == TARGET else covariate_matrices[series_type]
         )
 
-        if series_type not in component_lags:
-            # for global lags over all components, directly extract lagged values from the data
-            if series_type == "target":
-                relative_lags = [
-                    lag - (shift + last_step_shift) for lag in lags[series_type]
-                ]
-            else:
-                relative_lags = relative_cov_lags[series_type] + t_pred
+        # convert relative lags to positions in the values matrix: the target matrix ends at the
+        # last known target value, the covariate matrices start at the minimum covariate lag
+        if series_type == TARGET:
+            lags_shift = -shift - last_step_shift
+        else:
+            lags_shift = -lags.extreme_lags[0] + t_pred
 
-            lagged_data = values_matrix[:, relative_lags].reshape(
-                series_length * num_samples, -1
-            )
+        if not lags.is_component_specific:
+            # for global lags over all components, directly extract lagged values from the data
+            lagged_data = values_matrix[:, [lag + lags_shift for lag in lags.shared]]
         else:
             # for component-specific lags, sort by lags and components and then extract
-            tmp_X = _extract_component_lags_autoregression(
-                series_type=series_type,
+            lagged_data = _extract_component_lags_autoregression(
                 values_matrix=values_matrix,
-                shift=shift,
-                last_step_shift=last_step_shift,
-                t_pred=t_pred,
-                lags=lags,
-                component_lags=component_lags,
+                component_lags=lags.fitted_component_lags,
+                lags_shift=lags_shift,
             )
-            lagged_data = tmp_X.reshape(series_length * num_samples, -1)
-        X.append(lagged_data)
+        X.append(lagged_data.reshape(series_length * num_samples, -1))
     # concatenate retrieved lags
     X = np.concatenate(X, axis=1)
 
-    if not uses_static_covariates:
+    if (
+        not tabularizer.use_static_covariates
+        or tabularizer.static_covariates_shape is None
+    ):
         return X
 
     # Need to split up `X` into three equally-sized sub-blocks
@@ -1494,39 +836,26 @@ def _create_lagged_data_autoregression(
     # static covariates can be added to each block; valid since
     # each block contains same number of observations:
     X = np.split(X, series_length, axis=0)
-    X, _ = add_static_covariates_to_lagged_data(
+    X = _add_static_covariates_to_lagged_data(
         features=X,
-        target_series=target_series,
-        uses_static_covariates=uses_static_covariates,
-        last_shape=last_static_covariates_shape,
+        series=series,
+        tabularizer=tabularizer,
     )
-
-    # concatenate retrieved lags
     return np.concatenate(X, axis=0)
 
 
 def _extract_component_lags_autoregression(
-    series_type: str,
     values_matrix: np.ndarray,
-    shift: int,
-    last_step_shift: int,
-    t_pred: int,
-    lags: dict[str, list[int]],
-    component_lags: dict[str, dict[str, list[int]]],
+    component_lags: dict[str, tuple[int, ...]],
+    lags_shift: int,
 ) -> np.ndarray:
     """Extract, concatenate and reorder component-wise lags to obtain a feature order
     identical to tabularization.
     """
     # prepare index to reorder features by lags across components
     comp_lags_reordered = np.concatenate([
-        comp_lags for comp_lags in component_lags[series_type].values()
+        comp_lags for comp_lags in component_lags.values()
     ]).argsort(**STABLE_SORT_KWARGS)
-
-    # convert relative lags to absolute
-    if series_type == "target":
-        lags_shift = -shift - last_step_shift
-    else:
-        lags_shift = -lags[series_type][0] + t_pred
 
     # extract features
     tmp_X = [
@@ -1535,7 +864,7 @@ def _extract_component_lags_autoregression(
             [lag + lags_shift for lag in comp_lags],
             comp_i,
         ]
-        for comp_i, comp_lags in enumerate(component_lags[series_type].values())
+        for comp_i, comp_lags in enumerate(component_lags.values())
     ]
 
     # concatenate on features dimension and reorder
@@ -1553,21 +882,16 @@ MaxLags = tuple[int | None, int | None, int | None]
 
 
 def _get_feature_times(
-    target_series: TimeSeries | None = None,
+    tabularizer: Tabularizer,
+    series: TimeSeries,
     past_covariates: TimeSeries | None = None,
     future_covariates: TimeSeries | None = None,
-    lags: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None = None,
-    output_chunk_length: int = 1,
-    output_chunk_shift: int = 0,
     is_training: bool = True,
     return_min_and_max_lags: bool = False,
-    check_inputs: bool = True,
     show_warnings: bool = True,
 ) -> FeatureTimes | tuple[FeatureTimes, MinLags, MaxLags]:
     """
-    Returns a tuple containing the times in `target_series`, the times in `past_covariates`, and the times in
+    Returns a tuple containing the times in `series`, the times in `past_covariates`, and the times in
     `future_covariates` that *could* be used to create features. The returned tuple of times can then be passed
     to `get_shared_times` to compute the 'eligible time points' shared by all specified series.
 
@@ -1604,13 +928,13 @@ def _get_feature_times(
         1. `min_lag > 0` is a sufficient condition for `min_lag` and `max_lag` both being positive (i.e. Case 1).
         2. `max_lag <= 0` is a sufficient condition for `min_lag` and `max_lag` both being non-positive (i.e. Case 2).
 
-    To extract feature times from a `target_series` when `is_training = True`, the following steps are performed:
+    To extract feature times from a `series` when `is_training = True`, the following steps are performed:
         1. The first `max_lag` times of the series are excluded; these times have too few preceding values to
         construct features from.
         2. The last `output_chunk_length - output_chunk_shift - 1` times are excluded; these times have too few
         succeeding times to construct labels from.
 
-    To extract feature times from a `target_series` when `is_training = False`, the following steps are performed:
+    To extract feature times from a `series` when `is_training = False`, the following steps are performed:
         1. An additional `min_lag` times are appended to the end of the series; although these times are not contained
         in the original series, we're able to construct features for them since we only need the values of the series
         from time `t - max_lag` to `t - min_lag` to construct a feature for time `t`.
@@ -1641,38 +965,23 @@ def _get_feature_times(
         series is also returned as a pair of tuples.
         2. For those series which are either unspecified, a `None` value takes the place of
         that series' feature time, minimum lag values, and maximum lag value.
-        3. If `is_training = True`, then `target_series` and `output_chunk_length` must
-        be provided.
+        3. If `is_training = True`, then `series` must be provided.
 
     Parameters
     ----------
-    target_series
+    tabularizer
+        The resolved forecast tabularizer with the lags, output chunk length and output chunk shift.
+    series
         Optionally, the series for the `SKLearnModel` to predict.
     past_covariates
-        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike the
-        `target_series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`.
+        Optionally, the past covariates series that the `SKLearnModel` will use as inputs. Unlike
+        `series`, `past_covariates` are *not* to be predicted by the `SKLearnModel`.
     future_covariates
         Optionally, the future covariates (i.e. exogenous covariates) series that the `SKLearnModel` will
         use as inputs.
-    lags
-        Optionally, the lags of the target series to be used as (autoregressive) features. If not specified,
-        autoregressive features will *not* be added to `X`.
-    lags_past_covariates
-        Optionally, the lags of `past_covariates` to be used as features.
-    lags_future_covariates
-        Optionally, the lags of `future_covariates` to be used as features.
-    output_chunk_length
-        Optionally, the number of time steps ahead into the future the `SKLearnModel` is to predict. This is ignored
-        if `is_training = False`.
-    output_chunk_shift
-        Optionally, the number of time steps to shift the output chunk ahead into the future.
     is_training
         Optionally, specifies that training data is to be generated from the specified series. If `True`,
-        `target_series`, `output_chunk_length`, and `multi_models` must all be specified.
-    check_inputs
-        Optionally, specifies that the `lags_*` and `series_*` inputs should be checked for validity. Should be set
-        to `False` if inputs have already been checked for validity (e.g. inside the `__init__` of a class), otherwise
-        should be set to `True`.
+        `series`, `output_chunk_length`, and `multi_models` must all be specified.
     return_min_and_max_lags
         Optionally, specifies whether the largest magnitude lag value for each series should also be returned along with
         the 'eligible' feature times
@@ -1685,7 +994,7 @@ def _get_feature_times(
     Returns
     -------
     feature_times
-        A tuple containing all the 'eligible feature times' in `target_series`, in `past_covariates`, and in
+        A tuple containing all the 'eligible feature times' in `series`, in `past_covariates`, and in
         `future_covariates`, in that order. If a particular series-lag pair isn't fully specified, then a `None`
         will take the place of that series' eligible times.
     min_lags
@@ -1700,37 +1009,26 @@ def _get_feature_times(
     Raises
     ------
     ValueError
-        If `target_series` and `output_chunk_length` are not both specified if `is_training = True`.
+        If `series` and `output_chunk_length` are not both specified if `is_training = True`.
     ValueError
         If any of the `lags` inputs contain non-negative values or if none of the `lags` inputs have been specified.
     ValueError
         If any of the series are too short for the requested `lags` and/or `output_chunk_length` values.
     UserWarning
-        If a `lags_*` input is specified without the accompanying time series or vice versa. The only expection to this
-        is when `lags` isn't specified alongside `target_series` when `is_training = True`, since one may wish to fit
+        If a `lags_*` input is specified without the accompanying time series or vice versa. The only exception to this
+        is when `lags` isn't specified alongside `series` when `is_training = True`, since one may wish to fit
         a `SKLearnModel` without using autoregressive features.
 
     """
-    if is_training and (target_series is None):
-        raise_log(
-            ValueError("Must specify `target_series` when `is_training = True`."),
-        )
-    if check_inputs:
-        if not isinstance(output_chunk_length, int) or output_chunk_length < 1:
-            raise_log(
-                ValueError("`output_chunk_length` must be a positive `int`."),
-            )
-        _check_lags(lags, lags_past_covariates, lags_future_covariates)
+    output_chunk_length = tabularizer.output_chunk_length
+    output_chunk_shift = tabularizer.output_chunk_shift
     feature_times, min_lags, max_lags = [], [], []
-    for name_i, series_i, lags_i in zip(
-        [_TARGET, _PAST_COV, _FUTURE_COV],
-        [target_series, past_covariates, future_covariates],
-        [lags, lags_past_covariates, lags_future_covariates],
+    for kind, series_i in zip(
+        lag_kinds(),
+        [series, past_covariates, future_covariates],
     ):
-        # union of the component-specific lags, unsorted
-        if isinstance(lags_i, dict):
-            lags_i = list(set(chain(*lags_i.values())))
-
+        kind: LagsKind
+        lags_i = tabularizer.lags_for(kind)
         if series_i is not None:
             _check_series_length(
                 series=series_i,
@@ -1738,14 +1036,16 @@ def _get_feature_times(
                 output_chunk_length=output_chunk_length,
                 output_chunk_shift=output_chunk_shift,
                 is_training=is_training,
-                name=name_i,
+                kind=kind,
             )
         series_specified = series_i is not None
         lags_specified = lags_i is not None
-        is_label_series = is_training and name_i == _TARGET
+        is_label_series = is_training and kind == TARGET
         times_i = series_i.time_index if series_specified else None
-        max_lag_i = -min(lags_i) if lags_specified else None
-        min_lag_i = -max(lags_i) if lags_specified else None
+        # ``resolved_extreme_lags`` (not ``extreme_lags``) for component-specific lags with ``default_lags``.
+        lags_extent = lags_i.extreme_lags if lags_specified else None
+        max_lag_i = -lags_extent[0] if lags_specified else None
+        min_lag_i = -lags_extent[1] if lags_specified else None
         if is_label_series:
             # Exclude last `output_chunk_length - 1` times:
             if not output_chunk_shift:
@@ -1761,7 +1061,7 @@ def _get_feature_times(
             )
             # Append times to end of series - see Step 1b for extracting features
             # times from `future_covariates`, or Step 1 for extracting features
-            # from `target_series`/`past_covariates` in `Notes`:
+            # from `series`/`past_covariates` in `Notes`:
             new_end = (
                 times_i[-1] + series_i.freq * (min_lag_i) if min_lag_i > 0 else None
             )
@@ -1775,16 +1075,17 @@ def _get_feature_times(
                 times_i = times_i[:min_lag_i]
             # Exclude first `max_lag` times - see Step 3 for extracting feature times
             # from `future_covariates`, or Step 2 in extracting feature times from
-            # `target_series`/`past_covariates` in `Notes`:
+            # `series`/`past_covariates` in `Notes`:
             if max_lag_i > 0:
                 times_i = times_i[max_lag_i:]
         elif (not is_label_series) and (series_specified ^ lags_specified):
             # Warn user that series/lags input will be ignored:
             times_i = max_lag_i = None
-            lags_name = "lags" if name_i == _TARGET else f"lags_{name_i}"
-            specified = lags_name if lags_specified else name_i
-            unspecified = name_i if lags_specified else lags_name
             if show_warnings:
+                lags_name = LAGS_KIND_KEYS[kind]
+                series_name = SERIES_KIND_KEYS[kind]
+                specified = lags_name if lags_specified else series_name
+                unspecified = series_name if lags_specified else lags_name
                 warnings.warn(
                     f"`{specified}` was specified without accompanying `{unspecified}` and, thus, will be ignored."
                 )
@@ -1804,7 +1105,7 @@ def _get_feature_times(
     )
 
 
-def get_shared_times(
+def _get_shared_times(
     *series_or_times: TimeSeries | pd.Index | None, sort: bool = True
 ) -> pd.Index:
     """
@@ -1877,7 +1178,7 @@ def get_shared_times(
     return shared_times
 
 
-def get_shared_times_bounds(
+def _get_shared_times_bounds(
     *series_or_times: Sequence[TimeSeries | pd.Index | None],
 ) -> tuple[pd.Index, pd.Index] | None:
     """
@@ -1963,7 +1264,7 @@ def get_shared_times_bounds(
     return bounds
 
 
-def strided_moving_window(
+def _strided_moving_window(
     x: np.ndarray,
     window_len: int,
     stride: int = 1,
@@ -2095,96 +1396,61 @@ def _all_equal_freq(*series: TimeSeries | None) -> bool:
     return len(set(freqs)) == 1
 
 
-def _check_lags(
-    lags: Sequence[int] | dict[str, list[int]] | None,
-    lags_past_covariates: Sequence[int] | dict[str, list[int]] | None,
-    lags_future_covariates: Sequence[int] | dict[str, list[int]] | None,
-) -> None:
-    """
-    Throws `ValueError` if any `lag` values aren't negative OR if no lags have been specified.
-    """
-    all_lags = [lags, lags_past_covariates, lags_future_covariates]
-    suffixes = ["", "_past_covariates", "_future_covariates"]
-    lags_is_none = []
-    for i, (suffix, lags_i) in enumerate(zip(suffixes, all_lags)):
-        lags_is_none.append(lags_i is None)
-        if not lags_is_none[-1]:
-            is_target_or_past = i < 2
-            max_lag = -1 if is_target_or_past else inf
-
-            if isinstance(lags_i, dict):
-                lags_i = list(set(chain(*lags_i.values())))
-
-            if any((lag > max_lag or not isinstance(lag, int)) for lag in lags_i):
-                raise_log(
-                    ValueError(
-                        f"`lags{suffix}` must be a `Sequence` or `Dict` containing only `int` "
-                        f"values less than {max_lag + 1}."
-                    ),
-                )
-
-    if all(lags_is_none):
-        raise_log(
-            ValueError(
-                "Must specify at least one of: `lags`, `lags_past_covariates`, `lags_future_covariates`."
-            ),
-        )
-    return None
-
-
 def _check_series_length(
     series: TimeSeries,
-    lags: None | Sequence[int],
+    lags: Lags | None,
     output_chunk_length: int,
     output_chunk_shift: int,
     is_training: bool,
-    name: Literal["target_series", "past_covariates", "future_covariates"],
+    kind: LagsKind,
 ) -> None:
     """
     Throws `ValueError` if `series` is too short for specified `lags` and, when `is_training`, `output_chunk_length`.
     """
-    is_target = name == _TARGET
+    is_target = kind == TARGET
     is_label_series = is_training and is_target
     lags_specified = lags is not None
 
     if not (is_label_series or lags_specified):
         return
 
+    lags_extent = lags.extreme_lags if lags_specified else None
     if is_label_series:
         minimum_len = (
-            (-min(lags) if lags_specified else 0)
+            (-lags_extent[0] if lags_specified else 0)
             + output_chunk_shift
             + output_chunk_length
         )
     else:
-        minimum_len = -min(lags) + max(lags) + 1
+        minimum_len = -lags_extent[0] + lags_extent[1] + 1
 
     if len(series) >= minimum_len:
         return
 
+    series_name = SERIES_KIND_KEYS[kind]
+    lags_name = LAGS_KIND_KEYS[kind]
     if is_label_series:
         minimum_len_str = (
-            "-min(lags) + " if lags_specified else ""
+            f"-min({lags_name}) + " if lags_specified else ""
         ) + "output_chunk_shift + output_chunk_length"
     else:
-        lags_name = "lags" if name == _TARGET else f"lags_{name}"
         minimum_len_str = f"-min({lags_name}) + max({lags_name}) + 1"
 
     raise_log(
         ValueError(
-            f"`{name}` must have at least `{minimum_len_str}` = {minimum_len} time "
+            f"`{series_name}` must have at least `{minimum_len_str}` = {minimum_len} time "
             f"steps; instead, it only has {series.n_timesteps}."
         ),
     )
 
 
-def _extract_sample_weight(sample_weight, target_series):
+def _extract_sample_weight(sample_weight, series):
     """Extracts sample weights values from the time intersection with the target labels."""
     if sample_weight is None:
         return None
 
-    sample_weight_vals = sample_weight.slice_intersect_values(target_series, copy=False)
-    if len(sample_weight_vals) != len(target_series):
+    sample_weight_vals = sample_weight.slice_intersect_values(series, copy=False)
+    if len(sample_weight_vals) != len(series):
         raise_log(
             ValueError(
                 "The `sample_weight` series must have at least the same times as the target `series`."
@@ -2192,7 +1458,7 @@ def _extract_sample_weight(sample_weight, target_series):
         )
 
     weight_n_comp = sample_weight_vals.shape[1]
-    series_n_comp = target_series.n_components
+    series_n_comp = series.n_components
     if weight_n_comp > 1 and weight_n_comp != series_n_comp:
         raise_log(
             ValueError(

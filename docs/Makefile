@@ -69,7 +69,8 @@ generate-api:
         ../darts/models/forecasting/foundation_model.py \
         ../darts/models/forecasting/torch_forecasting_model.py \
         ../darts/models/forecasting/pl_forecasting_module.py \
-        ../darts/utils/data/tabularization/* \
+        ../darts/utils/data/tabularization/tabularization.py \
+        ../darts/utils/data/tabularization/utils.py \
         ../darts/utils/data/torch_datasets/dataset.py \
         ../darts/utils/data/torch_datasets/utils.py \
         ../darts/utils/data/utils.py \

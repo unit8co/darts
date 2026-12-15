@@ -31,12 +31,11 @@ from catboost import CatBoostClassifier, CatBoostRegressor, Pool
 from darts import TimeSeries
 from darts.logging import raise_log
 from darts.models.forecasting.sklearn_model import (
-    FUTURE_LAGS_TYPE,
-    LAGS_TYPE,
     SKLearnModelWithCategoricalFeatures,
     _ClassifierMixin,
 )
 from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import (
     MultiQuantileRegression,
@@ -456,6 +455,18 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         return samples, labels
 
 
+class _CatBoostClassifierWrapper(CatBoostClassifier):
+    # Binary classification predictions need reshaping from (n,) to (n, 1)
+    # to match the multi-class output shape for multivariate targets.
+    # sklearn's multi-output wrapper clones the estimator, so the override
+    # must be defined on the class.
+    def predict(self, *args, **kwargs):
+        prediction = super().predict(*args, **kwargs)
+        if len(prediction.shape) == 1:
+            prediction = prediction.reshape(prediction.shape[0], 1)
+        return prediction
+
+
 class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
     def __init__(
         self,
@@ -638,21 +649,7 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
     @staticmethod
     def _create_model(**kwargs):
         """Instantiate the underlying CatBoostClassifier model"""
-
-        # `CatBoostClassifier.predict` lacks a dimension when the task is binary classification compared to multi-class
-        # We override the predict function to unify its output shape, this is required for
-        # multivariate series with binary and multi-class classification target.
-        # Wrapping `CatBoostClassifier` is necessary as sklearn MultiOutput is using `sklearn.base.clone`
-        # which would ignores any modification to applied to a model instance.
-
-        class CatBoostClassifierWrapper(CatBoostClassifier):
-            def predict(self, *args, **kwargs):
-                prediction = super().predict(*args, **kwargs)
-                if len(prediction.shape) == 1:
-                    prediction = prediction.reshape(prediction.shape[0], 1)
-                return prediction
-
-        return CatBoostClassifierWrapper(**kwargs)
+        return _CatBoostClassifierWrapper(**kwargs)
 
     def _set_likelihood(
         self,

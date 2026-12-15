@@ -4319,7 +4319,8 @@ class TimeSeries:
             closed = transformation.get("closed", None)
             if not include_current:
                 if window_mode == "rolling":
-                    shifts = 0 if closed == "left" else 1  # avoid shifting twice
+                    # "left" and "neither" already exclude the current step, avoid shifting twice
+                    shifts = 0 if closed in ("left", "neither") else 1
                 else:
                     shifts = 1
             else:
