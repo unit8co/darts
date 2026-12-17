@@ -199,6 +199,21 @@ class TestClassifierModel:
             == "`SKLearnClassifierModel` must be initialized with a classifier `model`."
         )
 
+    @pytest.mark.skipif(not CB_AVAILABLE, reason="CatBoost is not installed")
+    def test_catboost_classifier_save_load(self, tmp_path):
+        series = TimeSeries.from_values(np.random.default_rng(0).integers(0, 2, 50))
+        model = CatBoostClassifierModel(
+            lags=3, iterations=5, random_state=0, verbose=False
+        )
+        model.fit(series)
+        expected = model.predict(3, random_state=0)
+
+        path = tmp_path / "model.pkl"
+        model.save(path)
+        loaded = CatBoostClassifierModel.load(path)
+
+        assert loaded.predict(3, random_state=0) == expected
+
     def test_single_class_probabilities_metric_accuracy(self):
         """End-to-end regression test for issue #3252: a classifier trained on a
         single observed class produces a one-column probability forecast whose width
