@@ -1608,11 +1608,10 @@ class TimeSeries:
         ...     columns=["total", "north", "south"],
         ...     hierarchy={"north": ["total"], "south": ["total"]},
         ... )
-        >>> sales.bottom_level_series.components.tolist()
-        ['north', 'south']
-        >>> sales.bottom_level_series.values()
-        array([[10., 20.],
-               [25., 20.]])
+        >>> sales.bottom_level_series
+           north  south
+        0   10.0   20.0
+        1   25.0   20.0
         """
         return (
             self[[c for c in self.components if c in self.bottom_level_components]]
