@@ -58,15 +58,15 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         Introduction to Darts' main concepts and workflow
 
-        +++
+        .. card-footer::
 
-        .. button-ref:: quickstart/00-quickstart
-            :ref-type: doc
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-ref:: quickstart/00-quickstart
+                :ref-type: doc
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the quickstart guide
+                To the quickstart guide
 
     .. grid-item-card:: Models
         :class-card: intro-card
@@ -82,15 +82,15 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         Available models and supported features
 
-        +++
+        .. card-footer::
 
-        .. button-ref:: forecasting-models
-            :ref-type: ref
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-ref:: forecasting-models
+                :ref-type: ref
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the models table
+                To the models table
 
     .. grid-item-card:: API Reference
         :class-card: intro-card
@@ -106,15 +106,15 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         Detailed API documentation with methods and parameters
 
-        +++
+        .. card-footer::
 
-        .. button-ref:: generated_api/darts
-            :ref-type: doc
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-ref:: generated_api/darts
+                :ref-type: doc
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the API reference
+                To the API reference
 
     .. grid-item-card:: Examples
         :class-card: intro-card
@@ -130,15 +130,15 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         Jupyter notebooks with basic and advanced tutorials
 
-        +++
+        .. card-footer::
 
-        .. button-ref:: examples
-            :ref-type: doc
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-ref:: examples
+                :ref-type: doc
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the examples
+                To the examples
 
     .. grid-item-card:: User Guide
         :class-card: intro-card
@@ -154,15 +154,15 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         In-depth information on key concepts and features
 
-        +++
+        .. card-footer::
 
-        .. button-ref:: userguide
-            :ref-type: doc
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-ref:: userguide
+                :ref-type: doc
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the user guide
+                To the user guide
 
     .. grid-item-card:: How to Contribute
         :class-card: intro-card
@@ -178,14 +178,14 @@ Darts supports both **univariate and multivariate** time series and models, and 
 
         Guidelines for contributing to the Darts library
 
-        +++
+        .. card-footer::
 
-        .. button-link:: https://github.com/unit8co/darts/blob/master/CONTRIBUTING.md
-            :click-parent:
-            :color: secondary
-            :expand:
+            .. button-link:: https://github.com/unit8co/darts/blob/master/CONTRIBUTING.md
+                :click-parent:
+                :color: secondary
+                :expand:
 
-            To the contributing guide
+                To the contributing guide
 
 ----
 
