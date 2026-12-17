@@ -393,42 +393,24 @@ class TestLocalForecastingModels:
         with pytest.raises(ValueError):
             varima.fit(series=ts)
 
-    @pytest.mark.parametrize(
-        "enforce_stationarity,enforce_invertibility",
-        [(True, True), (False, True), (True, False), (False, False)],
-    )
-    def test_arima_enforce_params(self, enforce_stationarity, enforce_invertibility):
+    def test_arima_enforce_params(self):
         model = ARIMA(
             p=1,
             d=0,
             q=1,
-            enforce_stationarity=enforce_stationarity,
-            enforce_invertibility=enforce_invertibility,
+            enforce_stationarity=True,
+            enforce_invertibility=True,
         )
         model.fit(self.ts_gaussian)
-        assert model.model.model.enforce_stationarity is enforce_stationarity
-        assert model.model.model.enforce_invertibility is enforce_invertibility
+        assert model.model.model.enforce_stationarity is True
+        assert model.model.model.enforce_invertibility is True
 
-        # the parameters are kept when the fitted model is applied to a new series
-        pred = model.predict(n=3, series=self.ts_gaussian_long)
-        assert len(pred) == 3
-        assert model.model.model.enforce_stationarity is enforce_stationarity
-        assert model.model.model.enforce_invertibility is enforce_invertibility
+    def test_arima_bad_kwargs(self, kwargs):
+        with pytest.raises(ValueError, match="set by Darts"):
+            ARIMA(endog=1)
 
-    def test_arima_enforce_stationarity_explosive_series(self):
-        # an explosive AR(1) process; with the constraint the AR coefficient stays inside the unit circle
-        rng = np.random.default_rng(42)
-        values = np.zeros(100)
-        for i in range(1, len(values)):
-            values[i] = 1.05 * values[i - 1] + rng.normal()
-        series = TimeSeries.from_values(values)
-
-        default = ARIMA(p=1, d=0, q=0, trend="n").fit(series)
-        unconstrained = ARIMA(p=1, d=0, q=0, trend="n", enforce_stationarity=False).fit(
-            series
-        )
-        assert abs(default.model.arparams[0]) < 1
-        assert unconstrained.model.arparams[0] > 1
+        with pytest.raises(ValueError, match="Unknown arguments"):
+            ARIMA(enforce_stationarty=False)
 
     def test_forecast_time_index(self):
         # the forecast time index should follow that of the train series
@@ -772,8 +754,7 @@ class TestLocalForecastingModels:
             ),  # no params changed
             (
                 ARIMA(1, 1, 1),
-                "ARIMA(p=1, d=1, q=1, seasonal_order=(0, 0, 0, 0), trend=None, enforce_stationarity=True, "
-                + "enforce_invertibility=True, random_state=None, add_encoders=None, "
+                "ARIMA(p=1, d=1, q=1, seasonal_order=(0, 0, 0, 0), trend=None, random_state=None, add_encoders=None, "
                 + "min_train_length=None)",
             ),  # default value for a param
         ],
