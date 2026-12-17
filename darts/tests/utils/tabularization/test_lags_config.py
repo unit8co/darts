@@ -320,3 +320,173 @@ class TestLags:
             _ = lags.extreme_lags
 
         assert str(exc.value) == "Lags must contain at least one lag."
+
+
+class TestLagsStepwise:
+    @pytest.mark.parametrize("kind", ["target", "past"])
+    def test_stepwise_only_supported_for_future(self, kind):
+        with pytest.raises(ValueError, match="only supported for future covariates"):
+            Lags.parse(2, kind=kind, stepwise=True)
+
+        with pytest.raises(ValueError, match="only supported for future covariates"):
+            Lags.parse(2, kind=kind, stepwise={"a": False})
+
+    @pytest.mark.parametrize(
+        "stepwise,match",
+        [
+            ("yes", "must be a boolean or a dictionary"),
+            (1, "must be a boolean or a dictionary"),
+            ({}, "must contain at least one key"),
+            (
+                {"a": "yes"},
+                "`lags_future_covariates_stepwise` - `a`: must be a boolean",
+            ),
+            (
+                {"a": 1},
+                "`lags_future_covariates_stepwise` - `a`: must be a boolean",
+            ),
+        ],
+    )
+    def test_invalid_stepwise_values(self, stepwise, match):
+        with pytest.raises(ValueError, match=match):
+            Lags.parse([0], kind="future", stepwise=stepwise)
+
+    @pytest.mark.parametrize("stepwise", [False, {"default_lags": False}])
+    def test_shared_false_stepwise_collapses(self, stepwise):
+        lags = Lags.parse([0, 1], kind="future", stepwise=stepwise)
+
+        assert not lags.has_stepwise
+        assert lags.stepwise_shared is False
+        assert lags.stepwise_component == {}
+        assert lags.stepwise_default is False
+
+    def test_default_only_true_collapses_to_shared(self):
+        lags = Lags.parse([0], kind="future", stepwise={"default_lags": True})
+
+        assert lags.has_stepwise
+        assert lags.stepwise_shared is True
+        assert lags.stepwise_component == {}
+
+    def test_all_false_component_dict_preserves_keys_for_validation(self):
+        lags = Lags.parse([0], kind="future", stepwise={"zzz": False})
+
+        assert not lags.has_stepwise
+        assert lags.stepwise_shared is None
+        assert lags.stepwise_component == {"zzz": False}
+
+        # Symmetric validation: unknown key with False still raises in fit()
+        with pytest.raises(ValueError, match="not present in the series"):
+            lags.fit(_build_series(["a", "b"]))
+
+        # Valid key with False passes cleanly; omitted components default to False
+        lags_valid = Lags.parse([0], kind="future", stepwise={"a": False})
+        lags_valid.fit(_build_series(["a", "b"]))
+        assert lags_valid.fitted_component_stepwise == {"a": False, "b": False}
+        assert not lags_valid.has_stepwise
+
+    def test_partial_stepwise_dict_defaults_omitted_components_to_false(self):
+        lags = Lags.parse([0, 1], kind="future", stepwise={"a": True})
+        assert not lags.is_component_specific
+        assert lags.has_stepwise
+
+        lags.fit(_build_series(["a", "b"]))
+        assert lags.fitted_component_lags == {"a": (0, 1), "b": (0, 1)}
+        assert lags.fitted_component_stepwise == {"a": True, "b": False}
+        assert lags.has_stepwise
+
+        # Refit with an extra component (e.g. an encoder) -> defaults to False
+        lags.fit(_build_series(["a", "b", "darts_enc_fc_pos_relative"]))
+        assert lags.fitted_component_stepwise == {
+            "a": True,
+            "b": False,
+            "darts_enc_fc_pos_relative": False,
+        }
+
+    def test_opt_out_stepwise_dict_with_default_lags_true(self):
+        lags = Lags.parse(
+            [0],
+            kind="future",
+            stepwise={"a": False, "default_lags": True},
+        )
+        assert lags.has_stepwise
+
+        # When every fitted component overrides default_lags=True to False
+        lags.fit(_build_series(["a"]))
+        assert lags.fitted_component_stepwise == {"a": False}
+        assert not lags.has_stepwise
+
+        # Refit adding another component -> default_lags=True activates
+        lags.fit(_build_series(["a", "b"]))
+        assert lags.fitted_component_stepwise == {"a": False, "b": True}
+        assert lags.has_stepwise
+
+    @pytest.mark.parametrize("flag_value", [True, False])
+    def test_fit_rejects_unknown_stepwise_component_atomically(self, flag_value):
+        lags = Lags.parse([0], kind="future", stepwise={"unknown": flag_value})
+        with pytest.raises(ValueError, match="not present in the series"):
+            lags.fit(_build_series(["a"]))
+
+        # Failed fit leaves unfitted state untouched
+        with pytest.raises(ValueError, match="have not been fitted yet"):
+            _ = lags.fitted_component_stepwise
+        with pytest.raises(ValueError, match="have not been fitted yet"):
+            _ = lags.fitted_component_lags
+
+    def test_extreme_lags_with_horizon_offset_pre_and_post_fit(self):
+        lags = Lags.parse(
+            {"a": [0, 2], "b": [5], "default_lags": [1]},
+            kind="future",
+            stepwise={"a": True},
+        )
+        # Pre-fit: a max 2 + 2 = 4 < b: 5 -> (0, 5); a max 2 + 5 = 7 > b: 5 -> (0, 7)
+        assert lags.extreme_lags_with_horizon_offset(2) == (0, 5)
+        assert lags.extreme_lags_with_horizon_offset(5) == (0, 7)
+        assert lags.extreme_lags_with_horizon_offset(0) == (0, 5)
+
+        # Fitted on ["a", "b"] (default_lags unused)
+        lags.fit(_build_series(["a", "b"]))
+        assert lags.extreme_lags_with_horizon_offset(2) == (0, 5)
+        assert lags.extreme_lags_with_horizon_offset(5) == (0, 7)
+
+        # Unused default_lags holds the largest lag: counts pre-fit, excluded post-fit
+        lags_default = Lags.parse(
+            {"a": [0], "default_lags": [10]},
+            kind="future",
+            stepwise={"a": True},
+        )
+        assert lags_default.extreme_lags_with_horizon_offset(3) == (0, 10)
+        lags_default.fit(_build_series(["a"]))
+        assert lags_default.extreme_lags_with_horizon_offset(3) == (0, 3)
+
+        # Opt-out default_lags=True unused after fit -> no horizon offset post-fit
+        lags_opt_out = Lags.parse(
+            [0],
+            kind="future",
+            stepwise={"a": False, "default_lags": True},
+        )
+        assert lags_opt_out.extreme_lags_with_horizon_offset(3) == (0, 3)
+        lags_opt_out.fit(_build_series(["a"]))
+        assert lags_opt_out.extreme_lags_with_horizon_offset(3) == (0, 0)
+
+    def test_shifted_uniform_and_selective(self):
+        lags = Lags.parse(
+            {"a": [0], "b": [1]},
+            kind="future",
+            stepwise={"a": True},
+        )
+        shifted_all = lags.shifted(2)
+        assert shifted_all.component_lags == {"a": (2,), "b": (3,)}
+        assert shifted_all.stepwise_component == {"a": True}
+        assert shifted_all.has_stepwise
+
+        # Selective shift requires fit() first
+        with pytest.raises(ValueError, match="before `fit\\(\\)`"):
+            lags.shifted(3, stepwise_only=True, clear_stepwise=True)
+
+        # After fit(), selective shift shifts only flagged components
+        lags.fit(_build_series(["a", "b"]))
+        collapsed = lags.shifted(3, stepwise_only=True, clear_stepwise=True)
+        assert collapsed.component_lags == {"a": (3,), "b": (1,)}
+        assert collapsed.fitted_component_lags == {"a": (3,), "b": (1,)}
+        assert collapsed.fitted_component_stepwise == {"a": False, "b": False}
+        assert not collapsed.has_stepwise

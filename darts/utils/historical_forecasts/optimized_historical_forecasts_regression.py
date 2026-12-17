@@ -15,6 +15,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
+from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
 from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
 from darts.utils.utils import generate_index
@@ -191,7 +192,11 @@ def _optimized_historical_forecasts_regression(
         )
 
         # -> (n_forecasts, n_lags)
-        X = data.X[0][:, :, 0]
+        X = (
+            data._to_stepwise_matrix(sample_idx=0, series_idx=0)
+            if data.has_stepwise
+            else data.X[0][:, :, 0]
+        )
 
         # get forecast iterations and their forecast end times
         if not is_auto_regression:
@@ -230,7 +235,11 @@ def _optimized_historical_forecasts_regression(
 
             # generate `num_samples` examples for probabilistic predictions
             # -> (n_forecasts * n_samples, n_lags)
-            current_X = np.repeat(current_X, num_samples, axis=0)
+            current_X = (
+                current_X.repeat(num_samples, axis=0)
+                if isinstance(current_X, _StepwiseFeatureMatrix)
+                else np.repeat(current_X, num_samples, axis=0)
+            )
 
             if pred_idx > 0:
                 # auto-regression requires updating current X with previous predictions;
@@ -262,7 +271,12 @@ def _optimized_historical_forecasts_regression(
 
                     # update X with matched predictions (move around axes for correct reshaping
                     # of samples)
-                    current_X[:, update_x_indices] = np.moveaxis(
+                    target_X = (
+                        current_X.base
+                        if isinstance(current_X, _StepwiseFeatureMatrix)
+                        else current_X
+                    )
+                    target_X[:, update_x_indices] = np.moveaxis(
                         predictions[:, take_y_indices, comp_idx], 1, -1
                     ).reshape(len(current_X), -1)
 
