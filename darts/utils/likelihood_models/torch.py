@@ -1129,8 +1129,10 @@ class WeibullLikelihood(TorchLikelihood):
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        lmbda = self.softplus(model_output[:, :, :, 0])
-        k = self.softplus(model_output[:, :, :, 1])
+        # softplus underflows to 0 for very negative outputs, which is not a valid scale or concentration
+        eps = torch.finfo(model_output.dtype).eps
+        lmbda = self.softplus(model_output[:, :, :, 0]).clamp_min(eps)
+        k = self.softplus(model_output[:, :, :, 1]).clamp_min(eps)
         return lmbda, k
 
 
