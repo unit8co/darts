@@ -393,6 +393,25 @@ class TestLocalForecastingModels:
         with pytest.raises(ValueError):
             varima.fit(series=ts)
 
+    def test_arima_enforce_params(self):
+        model = ARIMA(
+            p=1,
+            d=0,
+            q=1,
+            enforce_stationarity=True,
+            enforce_invertibility=True,
+        )
+        model.fit(self.ts_gaussian)
+        assert model.model.model.enforce_stationarity is True
+        assert model.model.model.enforce_invertibility is True
+
+    def test_arima_bad_kwargs(self):
+        with pytest.raises(ValueError, match="set by Darts"):
+            ARIMA(endog=1)
+
+        with pytest.raises(ValueError, match="Unknown arguments"):
+            ARIMA(bad_kwarg=False)
+
     def test_forecast_time_index(self):
         # the forecast time index should follow that of the train series
 
