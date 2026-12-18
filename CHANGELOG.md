@@ -25,6 +25,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
   - 🔴 `SKLearnModel` models saved with Darts versions <= 0.48.1 can no longer be used after loading them with the new version. Fit and save them again with the new version.
 - Added parameter `signed` to `darts.metrics.ope()` to return the signed overall percentage error (percentage bias). A positive value means under-forecasting, a negative value over-forecasting. [#3319](https://github.com/unit8co/darts/pull/3319) by [Geovanny Basantes](https://github.com/COMPUMAX-EC).
 - Added a warning when calling `TimeSeries.values()` without specifying a sample for a stochastic time series.
+- Documented the trust requirement of `TimeSeries.from_pickle()` and the JSON alternative for exchanging series data.
 - Improvements to `TimeSeries` :
   - Corrected the return annotation for `bottom_level_series` and added an example showing how to retrieve the leaf components of a hierarchy. [#3451](https://github.com/unit8co/darts/pull/3451) by [Fayaz Noor](https://github.com/FayazNoor).
   - `__pow__` now supports raising to negative powers (as series, arrays or scalars). E.g. `series ** (-2)`. [#3298](https://github.com/unit8co/darts/pull/3298) by [Gabriel Demetrios Lafis](https://github.com/galafis).
