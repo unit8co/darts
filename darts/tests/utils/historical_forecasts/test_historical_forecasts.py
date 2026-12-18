@@ -1037,9 +1037,10 @@ class TestHistoricalforecast:
 
         # invalid start type
         with pytest.raises(TypeError) as msg:
-            model.historical_forecasts(rangeidx_step1, start=[0.1])
+            model.historical_forecasts(rangeidx_step1, start={0.1})
         assert str(msg.value).startswith(
-            "`start` must be either `float`, `int`, `pd.Timestamp`, `'end'` or `None`."
+            "`start` must be either `float`, `int`, `pd.Timestamp`, a sequence of `pd.Timestamp` or "
+            "`int`, `'end'` or `None`."
         )
 
         # label_index (timestamp) with range index series
@@ -1336,6 +1337,306 @@ class TestHistoricalforecast:
             model.historical_forecasts(
                 ts, future_covariates=fut_cov, start="end", retrain=False
             )
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product([True, False], [True, False], [1, 2], [True, False]),
+    )
+    def test_historical_forecasts_start_sequence_matches_stride(self, config):
+        """Evenly spaced `start` points give the same forecasts as an integer `stride`."""
+        retrain, last_points_only, forecast_horizon, use_datetime = config
+        series = tg.random_walk_timeseries(
+            length=30,
+            start=pd.Timestamp("2000-01-01") if use_datetime else 5,
+            freq="D" if use_datetime else 2,
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {
+            "retrain": retrain,
+            "last_points_only": last_points_only,
+            "forecast_horizon": forecast_horizon,
+        }
+        start_points = series.time_index[10::3]
+        hfc = model.historical_forecasts(series, start=start_points, **kwargs)
+        hfc_stride = model.historical_forecasts(
+            series, start=start_points[0], stride=3, **kwargs
+        )
+        assert hfc == hfc_stride
+        if last_points_only:
+            assert hfc.freq == hfc_stride.freq
+        else:
+            assert len(hfc) == len(start_points)
+
+    @pytest.mark.parametrize("use_datetime", [True, False])
+    def test_historical_forecasts_start_sequence_irregular(self, use_datetime):
+        """Irregular `start` points forecast exactly at those points."""
+        series = tg.random_walk_timeseries(
+            length=30,
+            start=pd.Timestamp("2000-01-01") if use_datetime else 5,
+            freq="D" if use_datetime else 2,
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        start_points = series.time_index[[5, 6, 10, 20]]
+        hfc = model.historical_forecasts(
+            series,
+            start=list(start_points),
+            forecast_horizon=2,
+            retrain=False,
+            last_points_only=False,
+        )
+        assert [fc.start_time() for fc in hfc] == list(start_points)
+        for fc, point in zip(hfc, start_points):
+            assert fc == model.predict(
+                n=2, series=series.drop_after(point, keep_point=False)
+            )
+
+        with pytest.raises(ValueError, match="do not form a regular time index"):
+            model.historical_forecasts(
+                series, start=start_points, retrain=False, last_points_only=True
+            )
+
+    @pytest.mark.parametrize("use_datetime", [True, False])
+    def test_historical_forecasts_start_sequence_position(self, use_datetime):
+        """A sequence of positions in `start` is resolved like a single position."""
+        series = tg.random_walk_timeseries(
+            length=30,
+            start=pd.Timestamp("2000-01-01") if use_datetime else 5,
+            freq="D" if use_datetime else 2,
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {"retrain": False, "last_points_only": False}
+        hfc = model.historical_forecasts(
+            series, start=[5, 10, -5], start_format="position", **kwargs
+        )
+        hfc_values = model.historical_forecasts(
+            series, start=series.time_index[[5, 10, 25]], **kwargs
+        )
+        assert hfc == hfc_values
+        if use_datetime:
+            # integers are positions for a datetime index, as for a single `start`
+            assert (
+                model.historical_forecasts(series, start=[5, 10, -5], **kwargs) == hfc
+            )
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            ({"start": []}, ValueError, "must contain at least one point"),
+            ({"start": [10, 5]}, ValueError, "strictly increasing"),
+            ({"start": [5, 5]}, ValueError, "strictly increasing"),
+            ({"start": [5, 30]}, ValueError, "out of bounds for series of length 30"),
+            ({"start": [0, 5]}, ValueError, "not within the historical forecastable"),
+            ({"start": ["2000-01-10"]}, TypeError, "must contain only"),
+            ({"start": [0.5]}, TypeError, "must contain only"),
+            ({"start": [5, 10], "stride": 2}, ValueError, "`stride` must be `1`"),
+            (
+                {"start": [5, 10], "start_format": "position", "stride": "D"},
+                ValueError,
+                "`stride` must be `1`",
+            ),
+        ],
+    )
+    def test_historical_forecasts_start_sequence_invalid(self, config):
+        kwargs, error_cls, match = config
+        series = tg.linear_timeseries(length=30, start=pd.Timestamp("2000-01-01"))
+        model = LinearRegressionModel(lags=2)
+        with pytest.raises(error_cls, match=match):
+            model.historical_forecasts(series, **kwargs)
+
+    def test_historical_forecasts_start_sequence_invalid_points(self):
+        series = tg.linear_timeseries(length=30, start=pd.Timestamp("2000-01-01"))
+        model = LinearRegressionModel(lags=2)
+
+        # before the series start
+        with pytest.raises(ValueError, match="not within the historical forecastable"):
+            model.historical_forecasts(series, start=[pd.Timestamp("1999-01-01")])
+
+        # after the last forecastable point
+        with pytest.raises(ValueError, match="not within the historical forecastable"):
+            model.historical_forecasts(series, start=[series.end_time() + series.freq])
+
+        # not on the time grid of the series
+        with pytest.raises(ValueError, match="not within the historical forecastable"):
+            model.historical_forecasts(series, start=[pd.Timestamp("2000-01-10 12:00")])
+
+        # time stamps require a datetime index
+        with pytest.raises(
+            ValueError, match="must be indexed with a `pd.DatetimeIndex`"
+        ):
+            model.historical_forecasts(
+                tg.linear_timeseries(length=30, start=0),
+                start=series.time_index[[5, 10]],
+            )
+
+        # conformal models compute their own forecast points
+        cp_model = ConformalNaiveModel(model.fit(series), quantiles=[0.1, 0.5, 0.9])
+        with pytest.raises(ValueError, match="not supported for `ConformalModel`"):
+            cp_model.historical_forecasts(series, start=series.time_index[[20, 25]])
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product([True, False], [1, 2], [True, False]),
+    )
+    def test_historical_forecasts_frequency_stride(self, config):
+        """A frequency `stride` forecasts at every date generated by that frequency."""
+        retrain, forecast_horizon, multi_series = config
+        series = tg.random_walk_timeseries(
+            length=120, start=pd.Timestamp("2000-01-01"), freq="D"
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {
+            "retrain": retrain,
+            "forecast_horizon": forecast_horizon,
+            "last_points_only": False,
+        }
+        hfc = model.historical_forecasts(
+            [series, series[31:]] if multi_series else series, stride="MS", **kwargs
+        )
+        # the first month start is not trainable
+        expected = [
+            pd.Timestamp("2000-02-01"),
+            pd.Timestamp("2000-03-01"),
+            pd.Timestamp("2000-04-01"),
+        ]
+        hfc = hfc if multi_series else [hfc]
+        expected = [expected, expected[1:]] if multi_series else [expected]
+        for hfc_, expected_ in zip(hfc, expected):
+            assert [fc.start_time() for fc in hfc_] == expected_
+
+        assert hfc[0] == model.historical_forecasts(
+            series, start=pd.DatetimeIndex(expected[0]), **kwargs
+        )
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            [True, False],
+            [True, False],
+            [("3D", 3), (pd.offsets.Day(3), 3), ("2h", 2)],
+        ),
+    )
+    def test_historical_forecasts_frequency_stride_matches_int_stride(self, config):
+        """A frequency `stride` that is a multiple of the series frequency matches an integer `stride`."""
+        retrain, last_points_only, (freq_stride, int_stride) = config
+        freq = "h" if freq_stride == "2h" else "D"
+        series = tg.random_walk_timeseries(
+            length=30, start=pd.Timestamp("2000-01-01"), freq=freq
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {
+            "retrain": retrain,
+            "last_points_only": last_points_only,
+            "forecast_horizon": 2,
+            "start": 5,
+        }
+        hfc = model.historical_forecasts(series, stride=freq_stride, **kwargs)
+        hfc_int = model.historical_forecasts(series, stride=int_stride, **kwargs)
+        assert hfc == hfc_int
+        if last_points_only:
+            assert hfc.freq == hfc_int.freq
+
+    def test_historical_forecasts_frequency_stride_last_points_only(self):
+        series = tg.random_walk_timeseries(
+            length=120, start=pd.Timestamp("2000-01-01"), freq="D"
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+
+        # one-step forecasts lie on the month starts
+        hfc = model.historical_forecasts(series, stride="MS", retrain=False)
+        assert hfc.freq == pd.offsets.MonthBegin()
+        assert hfc.time_index.equals(pd.date_range("2000-02-01", periods=3, freq="MS"))
+        hfc_full = model.historical_forecasts(
+            series, stride="MS", retrain=False, last_points_only=False
+        )
+        np.testing.assert_array_equal(
+            hfc.values(), np.concatenate([fc.values() for fc in hfc_full])
+        )
+
+        # two-step forecasts end on the second day of each month
+        with pytest.raises(ValueError, match="do not form a regular time index"):
+            model.historical_forecasts(
+                series, stride="MS", forecast_horizon=2, retrain=False
+            )
+
+    def test_historical_forecasts_frequency_stride_start(self):
+        """With a frequency `stride`, `start` sets the earliest forecast point."""
+        series = tg.random_walk_timeseries(
+            length=120, start=pd.Timestamp("2000-01-01"), freq="D"
+        )
+        model = LinearRegressionModel(lags=2).fit(series)
+        hfc = model.historical_forecasts(
+            series,
+            start=pd.Timestamp("2000-02-15"),
+            stride="MS",
+            retrain=False,
+            last_points_only=False,
+        )
+        assert [fc.start_time() for fc in hfc] == [
+            pd.Timestamp("2000-03-01"),
+            pd.Timestamp("2000-04-01"),
+        ]
+
+        # `start="end"` still generates a single forecast after the series end
+        hfc = model.historical_forecasts(
+            series, start="end", stride="MS", retrain=False, last_points_only=False
+        )
+        assert len(hfc) == 1
+        assert hfc[0].start_time() == series.end_time() + series.freq
+
+    def test_historical_forecasts_frequency_stride_invalid(self):
+        series = tg.linear_timeseries(length=60, start=pd.Timestamp("2000-01-01"))
+        model = LinearRegressionModel(lags=2)
+
+        with pytest.raises(ValueError, match="`stride` must be a positive integer"):
+            model.historical_forecasts(series, stride="foo")
+
+        with pytest.raises(
+            ValueError, match="must be indexed with a `pd.DatetimeIndex`"
+        ):
+            model.historical_forecasts(
+                tg.linear_timeseries(length=60, start=0), stride="MS"
+            )
+
+        # no month start within the forecastable points
+        with pytest.raises(ValueError, match="does not generate any forecast point"):
+            model.historical_forecasts(series[1:30], stride="MS")
+
+        # month starts are not on the weekly time grid
+        series_weekly = tg.linear_timeseries(
+            length=60, start=pd.Timestamp("2000-01-02"), freq="W"
+        )
+        with pytest.raises(ValueError, match="not on the time grid"):
+            model.historical_forecasts(series_weekly, stride="MS")
+
+        cp_model = ConformalNaiveModel(model.fit(series), quantiles=[0.1, 0.5, 0.9])
+        with pytest.raises(ValueError, match="not supported for `ConformalModel`"):
+            cp_model.historical_forecasts(series, stride="MS")
+
+    @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
+    @pytest.mark.parametrize("last_points_only", [True, False])
+    def test_historical_forecasts_start_sequence_torch(self, last_points_only):
+        """`start` points for torch models match the optimized integer `stride` path."""
+        series = tg.random_walk_timeseries(
+            length=30, start=pd.Timestamp("2000-01-01"), freq="D"
+        )
+        model = NLinearModel(
+            input_chunk_length=3, output_chunk_length=2, n_epochs=1, **tfm_kwargs
+        ).fit(series)
+        kwargs = {
+            "retrain": False,
+            "last_points_only": last_points_only,
+            "forecast_horizon": 2,
+        }
+        start_points = series.time_index[10::3]
+        hfc = model.historical_forecasts(series, start=start_points, **kwargs)
+        hfc_stride = model.historical_forecasts(
+            series, start=start_points[0], stride=3, **kwargs
+        )
+        if last_points_only:
+            hfc, hfc_stride = [hfc], [hfc_stride]
+        for fc, fc_stride in zip(hfc, hfc_stride):
+            assert fc.time_index.equals(fc_stride.time_index)
+            np.testing.assert_allclose(fc.values(), fc_stride.values(), rtol=1e-5)
 
     @pytest.mark.parametrize(
         "config",
