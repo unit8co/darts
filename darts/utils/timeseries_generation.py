@@ -293,7 +293,12 @@ def gaussian_timeseries(
     index = generate_index(
         start=start, end=end, freq=freq, length=length, name=TIMES_NAME
     )
-    values = np.random.normal(mean, std, size=len(index)).astype(dtype)
+    if isinstance(std, np.ndarray):
+        # `std` is a covariance matrix: sample all steps jointly
+        mean = np.broadcast_to(mean, (len(index),))
+        values = np.random.multivariate_normal(mean, std).astype(dtype)
+    else:
+        values = np.random.normal(mean, std, size=len(index)).astype(dtype)
     return TimeSeries(
         times=index,
         values=values,
