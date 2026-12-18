@@ -11,6 +11,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Improved**
 
+- Added support for additional statsmodels' `ARIMA` arguments (e.g. `enforce_stationarity`, `enforce_invertibility`, ...) to `ARIMA` as keyword arguments. Unknown arguments and arguments set by Darts raise a `ValueError`. [#3439](https://github.com/unit8co/darts/pull/3439) by [Yuyao Wang](https://github.com/olivia3395).
 - Improved fitting performance for `LinearRegressionModel`, `LightGBMModel`, `XGBModel`, and `CatBoostModel` when using quantile regression (`likelihood="quantile"`). Lagged training features are built once per `fit()` call instead of once per quantile, and all per-quantile and per-forecasting-output estimators can be trained in parallel via `n_jobs_multioutput_wrapper`, as for other multi-output wrappers. Forecasts and probabilistic predictions are unchanged. [#3392](https://github.com/unit8co/darts/pull/3392) by [Dennis Bader](https://github.com/dennisbader).
 - Added a warning to `DLinearModel` when `kernel_size` exceeds `input_chunk_length`, alerting users to excessive edge padding. [#3384](https://github.com/unit8co/darts/pull/3384) by [Ayushr24](https://github.com/Ayushr24).
 - Added `TimeSeries.reindex()` which returns a new series conformed onto a target time index including missing-value-filling. [#3332](https://github.com/unit8co/darts/pull/3332) by [akarsh](https://github.com/akarsh11111111) and [Masashi Iida](https://github.com/iida-masashi) and [#3381](https://github.com/unit8co/darts/pull/3381) by [Divisht10](https://github.com/Divisht10).
@@ -25,6 +26,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 - Added parameter `signed` to `darts.metrics.ope()` to return the signed overall percentage error (percentage bias). A positive value means under-forecasting, a negative value over-forecasting. [#3319](https://github.com/unit8co/darts/pull/3319) by [Geovanny Basantes](https://github.com/COMPUMAX-EC).
 - Added a warning when calling `TimeSeries.values()` without specifying a sample for a stochastic time series.
 - Improvements to `TimeSeries` :
+  - Corrected the return annotation for `bottom_level_series` and added an example showing how to retrieve the leaf components of a hierarchy. [#3451](https://github.com/unit8co/darts/pull/3451) by [Fayaz Noor](https://github.com/FayazNoor).
   - `__pow__` now supports raising to negative powers (as series, arrays or scalars). E.g. `series ** (-2)`. [#3298](https://github.com/unit8co/darts/pull/3298) by [Gabriel Demetrios Lafis](https://github.com/galafis).
   - `__truediv__` now supports dividing by zeros (as series, arrays or scalars). E.g. `series / 0.`. [#3298](https://github.com/unit8co/darts/pull/3298) by [Gabriel Demetrios Lafis](https://github.com/galafis).
   - Added a warning when calling `values()` on stochastic series without specifying a sample. [#3307](https://github.com/unit8co/darts/pull/3307) by [Pallav Biyala](https://github.com/Pallav-Biyala).
@@ -46,6 +48,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Fixed**
 
+- Fixed saving and loading fitted `CatBoostClassifierModel` instances, which failed with a `PicklingError`. [#3421](https://github.com/unit8co/darts/pull/3421) by [Ooi Pin Jun](https://github.com/pinjun99).
 - Fixed `TimeSeries.window_transform()` shifting the rolling window twice with `mode="rolling"`, `closed="neither"` and `include_current=False`, which dropped the most recent past value. [#3413](https://github.com/unit8co/darts/pull/3413) by [Dennis Bader](https://github.com/dennisbader).
 - Fixed `NegativeBinomialLikelihood` producing NaN training loss or raising a `ValueError` on invalid distribution parameters when softplus underflowed `mu` and `alpha` to zero for very negative network outputs, e.g. when fitting torch models on unscaled count data. [#3322](https://github.com/unit8co/darts/pull/3322) by [hskl18](https://github.com/hskl18).
 - Fixed `TimeSeries.slice()` returning wrong slices for integer-indexed series with off-grid start or end values. [#3382](https://github.com/unit8co/darts/pull/3382) by [Abhijeet Kumar](https://github.com/abhi478jeetur-rgb).
