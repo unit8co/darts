@@ -5329,6 +5329,23 @@ class TestHistoricalforecast:
                     assert isinstance(inv_call, list)
                     assert len(inv_call) == len(s_expected)
 
+    def test_historical_forecasts_future_cov_transformer_unsupported(self):
+        """Future covariates given to a model that does not use them must raise the explicit ValueError, also
+        when a fittable data transformer is registered for the future covariates."""
+        series = tg.linear_timeseries(length=30)
+        fc = tg.linear_timeseries(length=35)
+        model = LinearRegressionModel(lags=3)  # no `lags_future_covariates`
+        with pytest.raises(
+            ValueError, match="cannot be fit/trained with `future_covariates`"
+        ):
+            model.historical_forecasts(
+                series,
+                future_covariates=fc,
+                forecast_horizon=1,
+                retrain=True,
+                data_transformers={"future_covariates": Scaler()},
+            )
+
     def test_global_historical_forecasts_no_intersection(self):
         """Tests that the series intersection must not be empty."""
         model = LinearRegressionModel(
