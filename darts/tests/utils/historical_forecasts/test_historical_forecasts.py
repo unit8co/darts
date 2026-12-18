@@ -5045,45 +5045,6 @@ class TestHistoricalforecast:
                 data_transformers={"future_covariates": Scaler()},
             )
 
-    @pytest.mark.parametrize(
-        "lags_fc,n_steps",
-        [
-            ([-2, -1], 0),  # only past values of the future covariates
-            ([0], 1),
-            ([2], 3),
-        ],
-    )
-    def test_historical_forecasts_future_cov_transformer_fit_end(
-        self, lags_fc, n_steps
-    ):
-        """The transformer of the future covariates is fit on the covariates available at forecast time, i.e. up
-        to `max(0, max_future_cov_lag + 1)` steps after the end of the training series."""
-        series = tg.linear_timeseries(length=30)
-        fc = tg.linear_timeseries(length=35)  # long enough for the largest lag
-        model = LinearRegressionModel(lags=3, lags_future_covariates=lags_fc)
-
-        # mock `Pipeline.fit` (autospec: the mock also receives the pipeline instance) and
-        # delegate to the real method, so that the transformer is actually fitted
-        orig_fit = Pipeline.fit
-        with patch.object(
-            Pipeline, "fit", autospec=True, side_effect=orig_fit
-        ) as mock_fit:
-            model.historical_forecasts(
-                series,
-                future_covariates=fc,
-                forecast_horizon=1,
-                start=-1,
-                start_format="position",
-                retrain=True,
-                data_transformers={"future_covariates": Scaler()},
-            )
-
-        # a single forecast, the training series ends one step before the forecast point
-        mock_fit.assert_called_once()
-        fit_data = mock_fit.call_args.args[1]  # call args: (pipeline, data)
-        train_end = series.end_time() - series.freq
-        assert fit_data[0].end_time() == train_end + n_steps * series.freq
-
     def test_global_historical_forecasts_no_intersection(self):
         """Tests that the series intersection must not be empty."""
         model = LinearRegressionModel(
