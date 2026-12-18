@@ -405,12 +405,12 @@ class TestLocalForecastingModels:
         assert model.model.model.enforce_stationarity is True
         assert model.model.model.enforce_invertibility is True
 
-    def test_arima_bad_kwargs(self, kwargs):
+    def test_arima_bad_kwargs(self):
         with pytest.raises(ValueError, match="set by Darts"):
             ARIMA(endog=1)
 
         with pytest.raises(ValueError, match="Unknown arguments"):
-            ARIMA(enforce_stationarty=False)
+            ARIMA(bad_kwarg=False)
 
     def test_forecast_time_index(self):
         # the forecast time index should follow that of the train series
