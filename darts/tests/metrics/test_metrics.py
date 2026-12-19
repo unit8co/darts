@@ -1641,6 +1641,21 @@ class TestMetrics:
         pred = TimeSeries.from_values(np.tile(x[:, None, None], (1, 1, 5)))
         assert np.isnan(metrics.qr(missing, pred))
 
+    @pytest.mark.filterwarnings("ignore:Mean of empty slice:RuntimeWarning")
+    @pytest.mark.parametrize(
+        "metric", [metrics.wmape, metrics.ope, metrics.r2_score, metrics.qr]
+    )
+    def test_non_overlapping_nan_returns_nan(self, metric):
+        """Both series have data but never at the same step: no pairs -> NaN."""
+        actual = TimeSeries.from_values(np.array([1.0, 2.0, np.nan, np.nan]))
+        pred_vals = np.array([np.nan, np.nan, 3.0, 4.0])
+        if metric is metrics.qr:
+            # qr needs a stochastic prediction: (time, component, sample)
+            pred_vals = np.tile(pred_vals[:, None, None], (1, 1, 5))
+        pred = TimeSeries.from_values(pred_vals)
+        assert np.isnan(metric(actual, pred))
+
+    @pytest.mark.filterwarnings("ignore:Mean of empty slice:RuntimeWarning")
     @pytest.mark.parametrize("metric", [metrics.wmape, metrics.ope, metrics.r2_score])
     def test_partial_nan_component_unchanged(self, metric):
         """A partly-NaN component scores the same as with those steps dropped."""
