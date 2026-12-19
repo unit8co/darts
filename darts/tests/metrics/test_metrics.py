@@ -1596,8 +1596,8 @@ class TestMetrics:
         caplog.clear()
 
     def test_arre_constant_actual_elementwise(self, caplog):
-        """A constant ``actual_series`` makes the range (denominator) zero. The
-        unified helper fills element-wise: an exact prediction -> 0.0 (perfect
+        """A constant ``actual_series`` makes the range (denominator) zero.
+        The unified helper fills element-wise: an exact prediction -> 0.0 (perfect
         forecast), the others -> NaN, instead of NaN-ing the whole component."""
         constant_actual = TimeSeries.from_values(np.full((4, 1), 5.0))
         pred = TimeSeries.from_values(np.array([5.0, 9.0, 5.0, 2.0]).reshape(-1, 1))
@@ -1608,6 +1608,47 @@ class TestMetrics:
         assert "denominator" in caplog.text
         np.testing.assert_array_equal(result.ravel(), [0.0, np.nan, 0.0, np.nan])
         caplog.clear()
+
+    @pytest.mark.parametrize("metric", [metrics.wmape, metrics.ope, metrics.r2_score])
+    def test_all_nan_component_returns_nan(self, metric, caplog):
+        # A component with no valid (actual, pred) pairs must give NaN, not a perfect score from 0/0.
+        x = np.arange(1.0, 5.0)
+        a = TimeSeries.from_values(x)
+        missing = TimeSeries.from_values(x * np.nan)
+
+        # 1. missing component alone -> NaN, no zero-denominator warning
+        with caplog.at_level(logging.WARNING):
+            res = metric(missing, a)
+        assert np.isnan(res)
+        assert "denominator" not in caplog.text
+
+        # 2. stacked: observed component unchanged, missing one is NaN
+        res = np.asarray(
+            metric(a.stack(missing), (a * 2).stack(a), component_reduction=None)
+        )
+        assert np.isfinite(res[..., 0]).all()
+        assert np.isnan(res[..., 1]).all()
+
+        # 3. default aggregate ignores the empty component
+        stacked = metric(a.stack(missing), (a * 2).stack(a))
+        single = metric(a, a * 2)
+        np.testing.assert_allclose(stacked, single)
+
+    def test_qr_all_nan_component_returns_nan(self):
+        """qr must also return NaN when the actual component is all NaN."""
+        x = np.arange(1.0, 5.0)
+        missing = TimeSeries.from_values(x * np.nan)
+        pred = TimeSeries.from_values(np.tile(x[:, None, None], (1, 1, 5)))
+        assert np.isnan(metrics.qr(missing, pred))
+
+    @pytest.mark.parametrize("metric", [metrics.wmape, metrics.ope, metrics.r2_score])
+    def test_partial_nan_component_unchanged(self, metric):
+        """A partly-NaN component scores the same as with those steps dropped."""
+        x = np.array([1.0, np.nan, 3.0, 4.0])
+        kept = np.array([1.0, 3.0, 4.0])
+        with_nan = metric(TimeSeries.from_values(x), TimeSeries.from_values(x * 2))
+        dropped = metric(TimeSeries.from_values(kept), TimeSeries.from_values(kept * 2))
+        np.testing.assert_allclose(with_nan, dropped)
 
     @pytest.mark.parametrize(
         "metric",
