@@ -660,24 +660,10 @@ def datetime_attribute_timeseries(
     if attribute in {"dayofyear", "day_of_year"} and any(time_index.is_leap_year):
         num_values_dict[attribute] += 1
 
-    # years contain an additional week if they are :
-    # - a regular year starting on a thursday
-    # - a leap year starting on a wednesday
-    if attribute in {"week", "weekofyear", "week_of_year"}:
-        years = time_index.year.unique()
-        # check if year respect properties
-        additional_week_year = any(
-            ((not first_day.is_leap_year) and first_day.day_name() == "Thursday")
-            or (first_day.is_leap_year and first_day.day_name() == "Wednesday")
-            for first_day in [pd.Timestamp(f"{year}-01-01") for year in years]
-        )
-        # check if time index actually include the additional week
-        additional_week_in_index = time_index[-1] - time_index[0] + pd.Timedelta(
-            days=1
-        ) >= pd.Timedelta(days=365)
-
-        if additional_week_year and additional_week_in_index:
-            num_values_dict[attribute] += 1
+    # some ISO years contain an additional 53rd week (0-indexed value 52);
+    # use 53 weeks whenever it appears in the index, so it is not aliased to week 1
+    if attribute in {"week", "weekofyear", "week_of_year"} and (values == 52).any():
+        num_values_dict[attribute] += 1
 
     if one_hot or cyclic:
         if attribute not in num_values_dict:
