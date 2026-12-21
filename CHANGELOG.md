@@ -49,6 +49,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Fixed**
 
+- Fixed `KMeansScorer` and `PyODScorer` sharing one fitted model across all components when `component_wise=True`, which produced wrong scores and made a second `fit()` fail. [#3456](https://github.com/unit8co/darts/issues/3456) by [osamaPY](https://github.com/osamaPY).
 - Fixed saving and loading fitted `CatBoostClassifierModel` instances, which failed with a `PicklingError`. [#3421](https://github.com/unit8co/darts/pull/3421) by [Ooi Pin Jun](https://github.com/pinjun99).
 - Fixed `TimeSeries.window_transform()` shifting the rolling window twice with `mode="rolling"`, `closed="neither"` and `include_current=False`, which dropped the most recent past value. [#3413](https://github.com/unit8co/darts/pull/3413) by [Dennis Bader](https://github.com/dennisbader).
 - Fixed `NegativeBinomialLikelihood` producing NaN training loss or raising a `ValueError` on invalid distribution parameters when softplus underflowed `mu` and `alpha` to zero for very negative network outputs, e.g. when fitting torch models on unscaled count data. [#3322](https://github.com/unit8co/darts/pull/3322) by [hskl18](https://github.com/hskl18).

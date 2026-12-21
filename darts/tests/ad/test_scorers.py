@@ -1233,6 +1233,47 @@ class TestAnomalyDetectionScorer:
         assert np.abs(0.97666 - auc_roc_cwtrue[1]) < delta
         assert np.abs(0.99007 - auc_roc_cwfalse) < delta
 
+    @pytest.mark.parametrize(
+        "scorer_cls,scorer_kwargs",
+        [
+            (KMeansScorer, {"k": 2, "random_state": 0}),
+            (PyODScorer, {}),
+        ],
+    )
+    def test_component_wise_fits_one_model_per_component(
+        self, scorer_cls, scorer_kwargs
+    ):
+        # components on different scales so a shared model (fitted on the last
+        # component) produces clearly wrong scores for the others
+        rng = np.random.default_rng(0)
+        train = TimeSeries.from_values(rng.normal([0.0, 100.0], 1.0, size=(200, 2)))
+        test = TimeSeries.from_values(rng.normal([0.0, 100.0], 1.0, size=(50, 2)))
+
+        def make_scorer(component_wise):
+            kwargs = dict(scorer_kwargs)
+            if scorer_cls is PyODScorer:
+                kwargs["model"] = KNN()
+            return scorer_cls(
+                window=3, component_wise=component_wise, window_agg=False, **kwargs
+            )
+
+        scorer = make_scorer(component_wise=True)
+        scorer.fit(train)
+        assert scorer.model[0] is not scorer.model[1]
+
+        expected = np.column_stack([
+            make_scorer(component_wise=False)
+            .fit(train.univariate_component(i))
+            .score(test.univariate_component(i))
+            .values()[:, 0]
+            for i in range(train.width)
+        ])
+        np.testing.assert_allclose(scorer.score(test).values(), expected)
+
+        # a second fit() must work after `self.model` has become a list
+        scorer.fit(train)
+        np.testing.assert_allclose(scorer.score(test).values(), expected)
+
     def test_PyODScorer(self):
         # Check parameters and inputs
         self.component_wise_parameter(PyODScorer, model=KNN())
