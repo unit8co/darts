@@ -185,7 +185,7 @@ optional = [
 ]
 release = [
     "bump-my-version==1.8.7",
-    "docutils==0.22.4",
+    "docutils==0.23.1",
     "ipykernel==7.4.0",
     "ipython==9.19.1",
     "ipython-genutils==0.2.0",
