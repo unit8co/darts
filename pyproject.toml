@@ -79,7 +79,10 @@ all = ["darts[torch,notorch]"]
 [tool.uv]
 # Cooldown period for PyPI releases to mitigate supply chain attacks.
 exclude-newer = "7 days"
-exclude-newer-package = { tfc-t0 = "0 days", neuralforecast = "0 days"}
+exclude-newer-package = {docutils = "0 days"}
+# Sphinx 9.0.x/9.1.x cap docutils below 0.23, and Sphinx 9.2.0 (the only one allowing newer docutils) requires Python >= 3.13.
+# Override the cap so Python 3.11/3.12 get the patched docutils (security fix). Remove once a Sphinx release supports it on all Python versions.
+override-dependencies = ["docutils==0.23.2"]
 # Must resolve dependencies for major platforms in uv.lock
 required-environments = [
     "sys_platform == 'darwin'",
@@ -185,7 +188,7 @@ optional = [
 ]
 release = [
     "bump-my-version==1.8.7",
-    "docutils==0.23.1",
+    "docutils==0.23.2", # see override-dependencies note above (incompatible with sphinx==9.0.4
     "ipykernel==7.4.0",
     "ipython==9.19.1",
     "ipython-genutils==0.2.0",
