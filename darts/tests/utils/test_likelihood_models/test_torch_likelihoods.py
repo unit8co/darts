@@ -251,6 +251,343 @@ class TestTorchLikelihoodModel:
         assert torch.isfinite(likelihood.sample(model_output.detach())).all()
 
 
+def _target_in_support(likelihood, shape=(2, 4, 1), dtype=torch.float32):
+    """Returns targets inside the support of `likelihood`, drawn from moderate distribution parameters."""
+    torch.manual_seed(0)
+    if isinstance(likelihood, DirichletLikelihood):
+        return torch.distributions.Dirichlet(torch.ones(3)).sample(shape[:2]).to(dtype)
+    n_params = len(likelihood.parameter_names)
+    target = likelihood.sample(torch.zeros(shape + (n_params,))).reshape(shape)
+    if isinstance(likelihood, ZeroInflatedLikelihood):
+        target[0, 0, 0] = 0.0
+    if isinstance(
+        likelihood,
+        BetaLikelihood | GammaLikelihood | LogNormalLikelihood | WeibullLikelihood,
+    ):
+        # keep targets away from the boundary of the support
+        target = target.clamp(
+            1e-3, 1 - 1e-3 if isinstance(likelihood, BetaLikelihood) else None
+        )
+    return target.to(dtype)
+
+
+# likelihoods with strictly positive parameters mapped with a floored softplus
+floored_likelihoods = [
+    NegativeBinomialLikelihood(),
+    BetaLikelihood(),
+    CauchyLikelihood(),
+    DirichletLikelihood(),
+    ExponentialLikelihood(),
+    GammaLikelihood(),
+    GumbelLikelihood(),
+    HalfNormalLikelihood(),
+    LaplaceLikelihood(),
+    LogNormalLikelihood(),
+    WeibullLikelihood(),
+]
+
+distribution_likelihoods = floored_likelihoods + [
+    GaussianLikelihood(),
+    PoissonLikelihood(),
+    BernoulliLikelihood(),
+    ContinuousBernoulliLikelihood(),
+    GeometricLikelihood(),
+    ZeroInflatedLikelihood(PoissonLikelihood()),
+    ZeroInflatedLikelihood(GammaLikelihood()),
+]
+
+
+class TestTorchLikelihoodNumerics:
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize("likelihood", floored_likelihoods)
+    def test_positive_params_do_not_underflow(self, likelihood, dtype):
+        # softplus underflows to 0 for very negative raw outputs (around -104 in float32), which is outside the
+        # domain of positive parameters; the parameters are floored at the machine epsilon instead
+        n_comp = 3 if isinstance(likelihood, DirichletLikelihood) else 1
+        n_params = len(likelihood.parameter_names)
+        model_output = torch.full((2, 4, n_comp, n_params), -120.0, dtype=dtype)
+        model_output.requires_grad_()
+        params = likelihood._params_from_output(model_output)
+        # the distribution validates its parameters
+        likelihood._distr_from_params(params)
+
+        target = _target_in_support(likelihood, shape=(2, 4, 1), dtype=dtype)
+        loss = likelihood.compute_loss(model_output, target, None)
+        loss.backward()
+        assert torch.isfinite(loss)
+        assert torch.isfinite(model_output.grad).all()
+
+    def test_weibull_log_prob(self):
+        # matches the reference density in float64
+        scale, concentration = 1.7, 2.3
+        values = np.array([0.05, 0.5, 1.0, 3.0, 10.0])
+        likelihood = WeibullLikelihood()
+        distr = likelihood._distr_from_params((
+            torch.tensor(scale, dtype=torch.float64),
+            torch.tensor(concentration, dtype=torch.float64),
+        ))
+        np.testing.assert_allclose(
+            distr.log_prob(torch.tensor(values)).numpy(),
+            stats.weibull_min.logpdf(values, concentration, scale=scale),
+            rtol=1e-10,
+        )
+
+        # torch's transform-based Weibull underflows to an infinite log-probability in float32
+        scale, concentration, value = (
+            torch.tensor(10.0),
+            torch.tensor(30.0),
+            torch.tensor(0.34),
+        )
+        assert torch.isinf(
+            torch.distributions.Weibull(scale, concentration).log_prob(value)
+        )
+        log_prob = likelihood._distr_from_params((scale, concentration)).log_prob(value)
+        expected = stats.weibull_min.logpdf(0.34, 30.0, scale=10.0)
+        np.testing.assert_allclose(log_prob.item(), expected, rtol=1e-5)
+
+    @pytest.mark.parametrize(
+        "likelihood,base_output,logit,target,dtype,rtol",
+        [
+            (BernoulliLikelihood(), [], 20.0, 0.0, torch.float32, 1e-3),
+            (BernoulliLikelihood(), [], -20.0, 1.0, torch.float32, 1e-3),
+            (BernoulliLikelihood(), [], 6.0, 0.0, torch.bfloat16, 1e-3),
+            # torch approximates the normalizing constant near logit 0 and for large logits in float32
+            (ContinuousBernoulliLikelihood(), [], 20.0, 0.1, torch.float32, 0.1),
+            (GeometricLikelihood(), [], 20.0, 3.0, torch.float32, 1e-3),
+            (GeometricLikelihood(), [], 6.0, 3.0, torch.bfloat16, 1e-3),
+            (
+                ZeroInflatedLikelihood(PoissonLikelihood()),
+                [4.0],
+                20.0,
+                1.0,
+                torch.float32,
+                1e-3,
+            ),
+            (
+                ZeroInflatedLikelihood(PoissonLikelihood()),
+                [4.0],
+                6.0,
+                1.0,
+                torch.bfloat16,
+                1e-3,
+            ),
+            (
+                ZeroInflatedLikelihood(PoissonLikelihood()),
+                [4.0],
+                -5.0,
+                0.0,
+                torch.bfloat16,
+                1e-3,
+            ),
+        ],
+    )
+    def test_probabilities_from_logits(
+        self, likelihood, base_output, logit, target, dtype, rtol
+    ):
+        # probabilities are parameterized with logits: when the predicted probability rounds to 0 or 1, the loss
+        # stays exact and the gradient does not vanish (it did with a probability clamped to [eps, 1 - eps])
+        def loss_and_grad(lkl, out_dtype):
+            output = torch.tensor(base_output + [logit], dtype=out_dtype).reshape(
+                1, 1, 1, -1
+            )
+            output.requires_grad_()
+            loss = lkl.compute_loss(
+                output, torch.tensor(target, dtype=out_dtype).reshape(1, 1, 1), None
+            )
+            loss.backward()
+            return loss.double(), output.grad[..., -1].double()
+
+        loss, grad = loss_and_grad(likelihood, dtype)
+        assert loss.dtype == torch.float64 and torch.isfinite(loss)
+        # reference: the same computation in float64 (where the probabilities do not round to 0 or 1)
+        loss_ref, grad_ref = loss_and_grad(likelihood, torch.float64)
+        assert abs(grad_ref.item()) > 0.1
+        np.testing.assert_allclose(loss.item(), loss_ref.item(), rtol=rtol)
+        np.testing.assert_allclose(grad.item(), grad_ref.item(), rtol=max(rtol, 1e-2))
+        # gradient descent moves the logit towards the observation
+        assert torch.sign(grad) == torch.sign(grad_ref)
+
+    def test_geometric_and_zero_inflated_reference_loss(self):
+        # the closed-form logit-based losses against scipy in float64
+        logit, rate_output = 1.3, 0.7
+        p, rate = 1 / (1 + np.exp(-logit)), np.log1p(np.exp(rate_output))
+        values = np.array([0.0, 1.0, 4.0])
+        geometric = GeometricLikelihood()
+        output = torch.full((1, 3, 1, 1), logit, dtype=torch.float64)
+        loss = geometric.compute_loss(
+            output, torch.tensor(values).reshape(1, 3, 1), None
+        )
+        # torch counts failures before the first success (scipy counts trials)
+        np.testing.assert_allclose(
+            loss.item(), -stats.geom.logpmf(values + 1, p).mean()
+        )
+
+        zi = ZeroInflatedLikelihood(PoissonLikelihood())
+        output = torch.tensor([rate_output, logit], dtype=torch.float64).expand(
+            1, 3, 1, 2
+        )
+        loss = zi.compute_loss(output, torch.tensor(values).reshape(1, 3, 1), None)
+        expected = np.where(
+            values == 0,
+            np.log(p + (1 - p) * np.exp(-rate)),
+            np.log(1 - p) + stats.poisson.logpmf(values, rate),
+        )
+        np.testing.assert_allclose(loss.item(), -expected.mean())
+
+    @pytest.mark.parametrize(
+        "likelihood,expected",
+        [
+            (BernoulliLikelihood(), lambda x: torch.sigmoid(x)),
+            (ContinuousBernoulliLikelihood(), lambda x: torch.sigmoid(x)),
+            (GeometricLikelihood(), lambda x: torch.sigmoid(x)),
+        ],
+    )
+    def test_predict_likelihood_parameters_are_probabilities(
+        self, likelihood, expected
+    ):
+        model_output = torch.linspace(-3, 3, 6).reshape(1, 3, 2, 1)
+        params = likelihood.predict_likelihood_parameters(model_output)
+        assert params.shape == (1, 3, 2)
+        torch.testing.assert_close(params, expected(model_output[..., 0]))
+
+    def test_bernoulli_prior(self):
+        # the prior is a probability, the model output a logit
+        prior_p, prior_strength, logit = 0.3, 0.5, 1.2
+        likelihood = BernoulliLikelihood(prior_p=prior_p, prior_strength=prior_strength)
+        model_output = torch.full((1, 2, 1, 1), logit, dtype=torch.float64)
+        target = torch.tensor([0.0, 1.0], dtype=torch.float64).reshape(1, 2, 1)
+        loss = likelihood.compute_loss(model_output, target, None)
+
+        p = 1 / (1 + np.exp(-logit))
+        nll = -stats.bernoulli.logpmf([0, 1], p).mean()
+        kl = prior_p * np.log(prior_p / p) + (1 - prior_p) * np.log(
+            (1 - prior_p) / (1 - p)
+        )
+        np.testing.assert_allclose(loss.item(), nll + prior_strength * kl)
+
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("likelihood", distribution_likelihoods)
+    def test_low_precision(self, likelihood, dtype):
+        # the likelihood is computed in float32; samples and parameters are returned in the model output dtype
+        n_comp = 3 if isinstance(likelihood, DirichletLikelihood) else 1
+        n_params = len(likelihood.parameter_names)
+        model_output = (0.1 * torch.randn((2, 4, n_comp, n_params))).to(dtype)
+        model_output.requires_grad_()
+        target = _target_in_support(likelihood, shape=(2, 4, 1), dtype=dtype)
+
+        loss = likelihood.compute_loss(model_output, target, None)
+        loss.backward()
+        assert loss.dtype == torch.float32
+        assert torch.isfinite(loss)
+        assert torch.isfinite(model_output.grad).all()
+
+        sample = likelihood.sample(model_output.detach())
+        assert sample.dtype == dtype
+        assert sample.shape == (2, 4, n_comp)
+        assert torch.isfinite(sample).all()
+
+        params = likelihood.predict_likelihood_parameters(model_output.detach())
+        assert params.dtype == dtype
+        assert params.shape == (2, 4, n_comp * n_params)
+
+    def test_dirichlet_sample_weight(self):
+        # Dirichlet has one joint loss per (sample, time); each one is weighted by the mean of its component weights
+        likelihood = DirichletLikelihood()
+        torch.manual_seed(0)
+        model_output = torch.randn(
+            (2, 2, 3, 1), dtype=torch.float64, requires_grad=True
+        )
+        target = torch.distributions.Dirichlet(
+            torch.ones(3, dtype=torch.float64)
+        ).sample((2, 2))
+        weight = torch.tensor([[0.0, 0.0], [1.0, 2.0]], dtype=torch.float64)
+
+        alphas = torch.nn.functional.softplus(model_output[..., 0])
+        per_obs = -torch.distributions.Dirichlet(alphas).log_prob(target)
+        expected = (per_obs * weight).mean()
+
+        # shared weights, as a single component or repeated for all components
+        for sample_weight in [weight[..., None], weight[..., None].expand(2, 2, 3)]:
+            loss = likelihood.compute_loss(model_output, target, sample_weight)
+            torch.testing.assert_close(loss, expected)
+            (grad,) = torch.autograd.grad(loss, model_output)
+            # zero-weighted observations do not contribute to the gradient
+            assert torch.all(grad[0] == 0)
+            assert torch.all(grad[1] != 0)
+
+        # component-specific weights: the mean of the component weights
+        component_weight = torch.tensor([0.0, 1.0, 2.0], dtype=torch.float64).expand(
+            2, 2, 3
+        )
+        loss = likelihood.compute_loss(model_output, target, component_weight)
+        torch.testing.assert_close(loss, per_obs.mean())
+
+    @pytest.mark.parametrize(
+        "likelihood,invalid_value",
+        [
+            (GaussianLikelihood(), float("nan")),
+            (PoissonLikelihood(), -1.0),
+            (NegativeBinomialLikelihood(), 2.5),
+            (BernoulliLikelihood(), 2.0),
+            (BetaLikelihood(), 0.0),
+            (BetaLikelihood(), 1.0),
+            (ContinuousBernoulliLikelihood(), 1.5),
+            (ExponentialLikelihood(), -1.0),
+            (GammaLikelihood(), 0.0),
+            (GeometricLikelihood(), 1.5),
+            (HalfNormalLikelihood(), -1.0),
+            (LogNormalLikelihood(), 0.0),
+            (WeibullLikelihood(), 0.0),
+            (ZeroInflatedLikelihood(GammaLikelihood()), -1.0),
+        ],
+    )
+    def test_invalid_targets(self, likelihood, invalid_value):
+        n_params = len(likelihood.parameter_names)
+        target = _target_in_support(likelihood)
+        target[1, 2, 0] = invalid_value
+        with pytest.raises(ValueError) as exc:
+            likelihood.compute_loss(torch.zeros((2, 4, 1, n_params)), target, None)
+        msg = str(exc.value)
+        assert (
+            f"`{type(likelihood).__name__}` requires target values within the support"
+            in msg
+        )
+        assert "found 1 out of 8 invalid target values" in msg
+        assert "(1, 2, 0) -> " in msg
+
+    @pytest.mark.parametrize(
+        "likelihood,valid_value",
+        [
+            (
+                PoissonLikelihood(),
+                2.5,
+            ),  # the Poisson NLL loss accepts non-integer targets
+            (ContinuousBernoulliLikelihood(), 0.0),
+            (ContinuousBernoulliLikelihood(), 1.0),
+            (ExponentialLikelihood(), 0.0),
+            (HalfNormalLikelihood(), 0.0),
+            (ZeroInflatedLikelihood(GammaLikelihood()), 0.0),
+            (ZeroInflatedLikelihood(PoissonLikelihood()), 0.0),
+        ],
+    )
+    def test_valid_boundary_targets(self, likelihood, valid_value):
+        n_params = len(likelihood.parameter_names)
+        target = _target_in_support(likelihood)
+        target[1, 2, 0] = valid_value
+        loss = likelihood.compute_loss(torch.zeros((2, 4, 1, n_params)), target, None)
+        assert torch.isfinite(loss)
+
+    def test_invalid_dirichlet_targets(self):
+        likelihood = DirichletLikelihood()
+        target = _target_in_support(likelihood)
+        target[1, 2] = torch.tensor([0.5, 0.5, 0.5])
+        with pytest.raises(ValueError) as exc:
+            likelihood.compute_loss(torch.zeros((2, 4, 3, 1)), target, None)
+        msg = str(exc.value)
+        assert "found 1 out of 8 invalid target values" in msg
+        assert "(sample, time) -> value: (1, 2) -> [0.5, 0.5, 0.5]" in msg
+
+
 class TestTorchLikelihoodInputValidation:
     def test_gaussian_negative_prior_mu(self):
         with pytest.raises(ValueError, match="strictly positive"):
@@ -333,7 +670,7 @@ class TestZeroInflatedDistribution:
     )
     def test_log_prob(self, base_distr, ref_log_prob, values):
         gate = 0.3
-        distr = _ZeroInflatedDistribution(base_distr, _float64(gate))
+        distr = _ZeroInflatedDistribution(base_distr, torch.logit(_float64(gate)))
         expected = []
         for y in values:
             if y != 0:
@@ -348,7 +685,7 @@ class TestZeroInflatedDistribution:
 
     def test_mean(self):
         base = torch.distributions.Poisson(torch.tensor([2.0, 5.0]))
-        distr = _ZeroInflatedDistribution(base, torch.tensor([0.25, 0.5]))
+        distr = _ZeroInflatedDistribution(base, torch.logit(torch.tensor([0.25, 0.5])))
         assert torch.allclose(distr.mean, torch.tensor([1.5, 2.5]))
 
     def test_sample_zero_fraction(self):
@@ -356,7 +693,7 @@ class TestZeroInflatedDistribution:
         p_0, lmbda = 0.5, 3.0
         rate = torch.full((20000,), lmbda)
         distr = _ZeroInflatedDistribution(
-            torch.distributions.Poisson(rate), torch.full((20000,), p_0)
+            torch.distributions.Poisson(rate), torch.logit(torch.full((20000,), p_0))
         )
         zero_fraction = (distr.sample() == 0).float().mean()
         # ZI-poisson: zero probability = p_0 + (1 - p_0) e**(-lamdba)

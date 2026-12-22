@@ -29,8 +29,13 @@ the i-th value will be used as a prior for the i-th component of the series. Mul
 require array-like objects when specifying priors.
 
 The target series used for training must always lie within the distribution's support, otherwise
-errors will be raised during training. You can refer to the individual likelihoods' documentation
+an informative error is raised during training. You can refer to the individual likelihoods' documentation
 to see what is the support. Similarly, the prior parameters also have to lie in some pre-defined domains.
+
+The likelihood computations (loss, sampling, and parameter prediction) are performed in at least 32-bit
+precision. For models trained with 16-bit precision (e.g. ``"bf16-mixed"``), the model outputs are upcast
+to ``float32`` before computing the likelihood, and the samples and parameters are cast back to the
+model's output dtype.
 """
 
 import collections.abc
@@ -40,6 +45,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.distributions import Bernoulli as _Bernoulli
 from torch.distributions import Beta as _Beta
 from torch.distributions import Cauchy as _Cauchy
@@ -56,6 +62,7 @@ from torch.distributions import NegativeBinomial as _NegativeBinomial
 from torch.distributions import Normal as _Normal
 from torch.distributions import Poisson as _Poisson
 from torch.distributions import Weibull as _Weibull
+from torch.distributions import constraints
 from torch.distributions.kl import kl_divergence
 
 from darts.logging import raise_log
@@ -69,8 +76,6 @@ from darts.utils.likelihood_models.base import (
 from darts.utils.utils import (
     _check_quantiles,
 )
-
-MIN_CAUCHY_GAMMA_SAMPLING = 1e-100
 
 
 # Some utils for checking parameters' domains
@@ -99,7 +104,145 @@ def _check_in_open_0_1_intvl(param, param_name=""):
     _check(param, lambda p: 0 < p < 1, param_name, "in the open interval (0, 1)")
 
 
+def _upcast(x: torch.Tensor | None) -> torch.Tensor | None:
+    """Casts floating point tensors with less than 32-bit precision (e.g. float16, bfloat16) to float32.
+
+    Likelihood computations (special functions, exponentials, and samplers) are not accurate, or not even
+    implemented, in 16-bit precision. Tensors with 32-bit or 64-bit precision are returned as is (no copy).
+    """
+    if x is None or not x.is_floating_point():
+        return x
+    return x.to(torch.promote_types(x.dtype, torch.float32))
+
+
+def _softplus_positive(x: torch.Tensor) -> torch.Tensor:
+    """Maps raw model outputs to a strictly positive distribution parameter (scale, rate, concentration, ...).
+
+    The softplus underflows to exactly 0 for very negative outputs (below ~-104 in float32), which is outside the
+    domain of the parameter. The output is floored at the machine epsilon of the dtype. Above the floor, values
+    are identical to the softplus. Below it, the softplus gradient is negligible (smaller than epsilon) anyway.
+    """
+    return F.softplus(x).clamp_min(torch.finfo(x.dtype).eps)
+
+
+def _prior_logits(prior_p) -> np.ndarray | None:
+    """Converts prior probabilities to logits, for likelihoods parameterized with logits."""
+    if prior_p is None:
+        return None
+    prior_p = np.asarray(prior_p, dtype=float)
+    return np.log(prior_p) - np.log1p(-prior_p)
+
+
+class _OpenInterval(constraints.Constraint):
+    """Constrains values to the open interval `(lower_bound, upper_bound)`."""
+
+    def __init__(self, lower_bound: float, upper_bound: float):
+        self.lower_bound = lower_bound
+        self.upper_bound = upper_bound
+        super().__init__()
+
+    def check(self, value: torch.Tensor) -> torch.Tensor:
+        return (self.lower_bound < value) & (value < self.upper_bound)
+
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__[1:]}(lower_bound={self.lower_bound}, upper_bound={self.upper_bound})"
+
+
+class _OpenSimplex(constraints.Constraint):
+    """Constrains vectors (along the last dimension) to the interior of the unit simplex: all values are strictly
+    positive and sum to one.
+
+    The tolerance on the sum accounts for the precision of the values (e.g. targets in 16-bit precision).
+    """
+
+    event_dim = 1
+
+    def check(self, value: torch.Tensor) -> torch.Tensor:
+        tol = max(1e-6, value.shape[-1] * torch.finfo(value.dtype).eps)
+        return (value > 0).all(dim=-1) & ((value.sum(dim=-1) - 1).abs() <= tol)
+
+    def __repr__(self) -> str:
+        return self.__class__.__name__[1:] + "()"
+
+
+class _ZeroOr(constraints.Constraint):
+    """Constrains values to be either zero or within the `base` constraint."""
+
+    def __init__(self, base: constraints.Constraint):
+        self.base = base
+        super().__init__()
+
+    def check(self, value: torch.Tensor) -> torch.Tensor:
+        return (value == 0) | self.base.check(value)
+
+    def __repr__(self) -> str:
+        return f"ZeroOr({self.base})"
+
+
+class _StableWeibull(_Weibull):
+    """Weibull distribution with a closed-form log-probability computed in log space.
+
+    PyTorch implements the Weibull as a transformed exponential distribution. Its `log_prob()` computes
+    `(x / scale) ** concentration`, which underflows or overflows for large concentrations, giving infinite or NaN
+    log-probabilities although the density is well-defined.
+    """
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        if self._validate_args:
+            self._validate_sample(value)
+        log_scale = torch.log(self.scale)
+        log_ratio = torch.log(value) - log_scale  # log(x / scale)
+        return (
+            torch.log(self.concentration)
+            - log_scale
+            + (self.concentration - 1) * log_ratio
+            - torch.exp(self.concentration * log_ratio)
+        )
+
+
+class _LogitGeometric(_Geometric):
+    """Geometric distribution with a log-probability computed from the logits.
+
+    PyTorch's `log_prob()` is computed from the probabilities, which round to 0 or 1 for large absolute logits
+    (e.g. from ~17 in float32), giving infinite log-probabilities and NaN gradients.
+    """
+
+    def __init__(self, logits: torch.Tensor, validate_args: bool | None = None):
+        super().__init__(logits=logits, validate_args=validate_args)
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        if self._validate_args:
+            self._validate_sample(value)
+        # log(p) = logsigmoid(logits), log(1 - p) = logsigmoid(-logits)
+        return value * F.logsigmoid(-self.logits) + F.logsigmoid(self.logits)
+
+
+def _invalid_target_message(
+    likelihood, target: torch.Tensor, invalid: torch.Tensor
+) -> str:
+    """Builds an error message naming the target values outside the support and their positions."""
+    n_invalid, n_total = int(invalid.sum()), invalid.numel()
+    # for multivariate distributions, the mask has no component dimension and the values are vectors
+    position_names = ("sample", "time", "component")[: invalid.ndim]
+    examples = ", ".join(
+        f"{tuple(pos)} -> {value}"
+        for pos, value in zip(
+            torch.nonzero(invalid)[:5].tolist(), target[invalid][:5].tolist()
+        )
+    )
+    return (
+        f"`{type(likelihood).__name__}` requires target values within the support of the distribution "
+        f"`{likelihood._target_support}`, but found {n_invalid} out of {n_total} invalid target values "
+        f"({n_invalid / n_total:.2%}). Examples ({', '.join(position_names)}) -> value: {examples}. "
+        f"Make sure that the target series values are within the support (see the documentation of the "
+        f"likelihood), for example by transforming the series or by using another likelihood."
+    )
+
+
 class TorchLikelihood(Likelihood, ABC):
+    # the support of the target values, or `None` to skip the target check; see `_check_target()`
+    _target_support: constraints.Constraint | None = None
+
     def __init__(
         self,
         likelihood_type: LikelihoodType,
@@ -132,7 +275,16 @@ class TorchLikelihood(Likelihood, ABC):
         """
         Computes a loss from a `model_output`, which represents the parameters of a given probability
         distribution for every ground truth value in `target`, and the `target` itself.
+
+        Raises a ``ValueError`` if some `target` values lie outside the support of the distribution.
         """
+        # check the targets in their original precision, before upcasting
+        self._check_target(target)
+        model_output, target, sample_weight = (
+            _upcast(model_output),
+            _upcast(target),
+            _upcast(sample_weight),
+        )
         params_out = self._params_from_output(model_output)
         loss = self._nllloss(params_out, target, sample_weight)
 
@@ -142,11 +294,11 @@ class TorchLikelihood(Likelihood, ABC):
         )
         if use_prior:
             out_distr = self._distr_from_params(params_out)
-            device = params_out[0].device
+            dtype, device = params_out[0].dtype, params_out[0].device
             prior_params = tuple(
                 # use model output as "prior" for parameters not specified as prior
                 (
-                    torch.tensor(prior_params[i]).to(device)
+                    torch.as_tensor(prior_params[i], dtype=dtype, device=device)
                     if prior_params[i] is not None
                     else params_out[i]
                 )
@@ -172,10 +324,30 @@ class TorchLikelihood(Likelihood, ABC):
         PyTorch proposes a numerically better NLL loss.
         """
         out_distr = self._distr_from_params(params_out)
-        loss = -out_distr.log_prob(target)
+        return self._reduce(-out_distr.log_prob(target), sample_weight)
+
+    @staticmethod
+    def _reduce(loss: torch.Tensor, sample_weight: torch.Tensor | None) -> torch.Tensor:
+        """Returns the (optionally weighted) mean of the element-wise losses.
+
+        For multivariate distributions modeling all components jointly (e.g. Dirichlet), the loss has no
+        component dimension. The weight of each joint observation is then the mean of its component weights.
+        """
         if sample_weight is not None:
+            if sample_weight.ndim > loss.ndim:
+                sample_weight = sample_weight.mean(dim=-1)
             loss = loss * sample_weight
         return loss.mean()
+
+    def _check_target(self, target: torch.Tensor) -> None:
+        """Raises a ``ValueError`` if some `target` values lie outside the support of the distribution."""
+        if self._target_support is None:
+            return
+        invalid = ~self._target_support.check(target)
+        if bool(invalid.any()):
+            raise_log(
+                ValueError(_invalid_target_message(self, target, invalid)),
+            )
 
     @property
     def _prior_params(self) -> tuple[torch.Tensor, ...] | None:
@@ -202,27 +374,43 @@ class TorchLikelihood(Likelihood, ABC):
         (e.g. applies softplus or sigmoids to get parameters in the expected domains).
         """
 
-    @abstractmethod
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        """
+        Maps the distribution parameters from `_params_from_output()` to the parameters returned by
+        `predict_likelihood_parameters()` (and named by `parameter_names`). Has to be overwritten by likelihoods
+        that use a different parameterization internally (e.g. logits instead of probabilities).
+        """
+        return params
+
     def sample(self, model_output: torch.Tensor) -> torch.Tensor:
         """
         Samples a prediction from the likelihood distribution and the predicted parameters.
         """
+        params = self._params_from_output(_upcast(model_output))
+        return self._sample(params).to(model_output.dtype)
+
+    def _sample(self, params: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        """Samples from the distribution with parameters `params`."""
+        return self._distr_from_params(params).sample()
 
     def predict_likelihood_parameters(self, model_output: torch.Tensor) -> torch.Tensor:
         """
         Returns the distribution parameters as a single Tensor, extracted from the raw model outputs.
         """
-        params: tuple[torch.Tensor, ...] = self._params_from_output(model_output)
+        params = self._public_params(self._params_from_output(_upcast(model_output)))
         if len(params) == 1:
-            return params[0]
-
-        # interleave the predicted parameters to group them by input series component
-        num_samples, n_times, n_components, n_params = model_output.shape
-        return torch.stack(params, dim=3).reshape((
-            num_samples,
-            n_times,
-            n_components * n_params,
-        ))
+            out = params[0].to(model_output.dtype)
+        else:
+            # interleave the predicted parameters to group them by input series component
+            num_samples, n_times, n_components, n_params = model_output.shape
+            out = torch.stack(params, dim=3).reshape((
+                num_samples,
+                n_times,
+                n_components * n_params,
+            ))
+        return out.to(model_output.dtype)
 
     @staticmethod
     def _get_equality_attrs(likelihood, ignore_attrs):
@@ -235,6 +423,8 @@ class TorchLikelihood(Likelihood, ABC):
 
 
 class GaussianLikelihood(TorchLikelihood):
+    _target_support = constraints.real
+
     def __init__(
         self, prior_mu=None, prior_sigma=None, prior_strength=1.0, beta_nll=0.0
     ):
@@ -299,9 +489,7 @@ class GaussianLikelihood(TorchLikelihood):
         if self.beta_nll > 0.0:
             # Note: there is no mean reduction if beta_nll > 0, so we compute it here
             loss = loss * (cont_var.detach() ** self.beta_nll)
-        if sample_weight is not None:
-            loss = loss * sample_weight
-        return loss.mean()
+        return self._reduce(loss, sample_weight)
 
     @property
     def _prior_params(self) -> tuple[Any, ...] | None:
@@ -313,8 +501,9 @@ class GaussianLikelihood(TorchLikelihood):
         mu, sigma = params
         return _Normal(mu, sigma)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        mu, sigma = self._params_from_output(model_output)
+    def _sample(self, params: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        # `torch.normal()` accepts a zero standard deviation (e.g. from a softplus underflow), `_Normal` does not
+        mu, sigma = params
         return torch.normal(mu, sigma)
 
     def _params_from_output(
@@ -326,6 +515,8 @@ class GaussianLikelihood(TorchLikelihood):
 
 
 class PoissonLikelihood(TorchLikelihood):
+    _target_support = constraints.nonnegative
+
     def __init__(self, prior_lambda=None, prior_strength=1.0):
         """
         Poisson distribution. Can typically be used to model event counts during time intervals, when the events
@@ -362,10 +553,7 @@ class PoissonLikelihood(TorchLikelihood):
         sample_weight: torch.Tensor,
     ) -> torch.Tensor:
         (lambda_out,) = params_out
-        loss = self.nllloss(lambda_out, target)
-        if sample_weight is not None:
-            loss = loss * sample_weight
-        return loss.mean()
+        return self._reduce(self.nllloss(lambda_out, target), sample_weight)
 
     @property
     def _prior_params(self) -> tuple[Any, ...] | None:
@@ -377,10 +565,6 @@ class PoissonLikelihood(TorchLikelihood):
         (lmbda,) = params
         return _Poisson(lmbda)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (model_lambda,) = self._params_from_output(model_output)
-        return torch.poisson(model_lambda)
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
@@ -389,6 +573,8 @@ class PoissonLikelihood(TorchLikelihood):
 
 
 class NegativeBinomialLikelihood(TorchLikelihood):
+    _target_support = constraints.nonnegative_integer
+
     def __init__(self):
         """
         Negative Binomial distribution.
@@ -406,7 +592,6 @@ class NegativeBinomialLikelihood(TorchLikelihood):
         :math:`p = \\mu / (\\mu + r)`. The returned :math:`p` follows PyTorch's convention (mean
         :math:`r p / (1 - p)`).
         """
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.NegativeBinomial,
             parameter_names=["r", "p"],
@@ -435,34 +620,23 @@ class NegativeBinomialLikelihood(TorchLikelihood):
         r, logits = self._get_r_and_logits_from_mu_and_alpha(mu, alpha)
         return _NegativeBinomial(total_count=r, logits=logits)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        distr = self._distr_from_params(self._params_from_output(model_output))
-        return distr.sample()
-
-    def predict_likelihood_parameters(self, model_output: torch.Tensor) -> torch.Tensor:
-        """Overwrite the parent since the parameters are extracted in two steps."""
-        mu, alpha = self._params_from_output(model_output)
-        r, logits = self._get_r_and_logits_from_mu_and_alpha(mu, alpha)
-        p = torch.sigmoid(logits)
-        # interleave the parameters to group them by input series component
-        num_samples, n_times, n_components, n_params = model_output.shape
-        return torch.stack([r, p], dim=3).reshape((
-            num_samples,
-            n_times,
-            n_components * n_params,
-        ))
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        r, logits = self._get_r_and_logits_from_mu_and_alpha(*params)
+        return r, torch.sigmoid(logits)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        # softplus underflows to 0 for very negative outputs, which makes r = 1 / alpha or the logits infinite
-        eps = torch.finfo(model_output.dtype).eps
-        mu = self.softplus(model_output[:, :, :, 0]).clamp_min(eps)
-        alpha = self.softplus(model_output[:, :, :, 1]).clamp_min(eps)
+        mu = _softplus_positive(model_output[:, :, :, 0])
+        alpha = _softplus_positive(model_output[:, :, :, 1])
         return mu, alpha
 
 
 class BernoulliLikelihood(TorchLikelihood):
+    _target_support = constraints.boolean
+
     def __init__(self, prior_p=None, prior_strength=1.0):
         """
         Bernoulli distribution.
@@ -483,7 +657,6 @@ class BernoulliLikelihood(TorchLikelihood):
         self.prior_p = prior_p
         _check_in_open_0_1_intvl(self.prior_p, "p")
 
-        self.sigmoid = nn.Sigmoid()
         super().__init__(
             likelihood_type=LikelihoodType.Bernoulli,
             parameter_names=["p"],
@@ -492,26 +665,31 @@ class BernoulliLikelihood(TorchLikelihood):
 
     @property
     def _prior_params(self) -> tuple[Any, ...] | None:
-        return (self.prior_p,)
+        return (_prior_logits(self.prior_p),)
 
     def _distr_from_params(
         self, params: tuple[torch.Tensor, ...]
     ) -> torch.distributions.Distribution:
-        (p,) = params
-        return _Bernoulli(p)
-
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (model_p,) = self._params_from_output(model_output)
-        return torch.bernoulli(model_p)
+        (logits,) = params
+        return _Bernoulli(logits=logits)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        p = self.sigmoid(model_output.squeeze(dim=-1))
-        return (p,)
+        # logits keep the NLL and its gradients accurate when the probability is close to 0 or 1
+        logits = model_output.squeeze(dim=-1)
+        return (logits,)
+
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        (logits,) = params
+        return (torch.sigmoid(logits),)
 
 
 class BetaLikelihood(TorchLikelihood):
+    _target_support = _OpenInterval(0.0, 1.0)
+
     def __init__(self, prior_alpha=None, prior_beta=None, prior_strength=1.0):
         """
         Beta distribution.
@@ -536,7 +714,6 @@ class BetaLikelihood(TorchLikelihood):
         _check_strict_positive(self.prior_alpha, "alpha")
         _check_strict_positive(self.prior_beta, "beta")
 
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Beta,
             parameter_names=["alpha", "beta"],
@@ -553,20 +730,17 @@ class BetaLikelihood(TorchLikelihood):
         alpha, beta = params
         return _Beta(alpha, beta)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        alpha, beta = self._params_from_output(model_output)
-        distr = _Beta(alpha, beta)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        alpha = self.softplus(model_output[:, :, :, 0])
-        beta = self.softplus(model_output[:, :, :, 1])
+        alpha = _softplus_positive(model_output[:, :, :, 0])
+        beta = _softplus_positive(model_output[:, :, :, 1])
         return alpha, beta
 
 
 class CauchyLikelihood(TorchLikelihood):
+    _target_support = constraints.real
+
     def __init__(self, prior_xzero=None, prior_gamma=None, prior_strength=1.0):
         """
         Cauchy Distribution.
@@ -594,7 +768,6 @@ class CauchyLikelihood(TorchLikelihood):
         self.prior_gamma = prior_gamma
         _check_strict_positive(self.prior_gamma, "gamma")
 
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Cauchy,
             parameter_names=["xzero", "gamma"],
@@ -611,22 +784,17 @@ class CauchyLikelihood(TorchLikelihood):
         xzero, gamma = params
         return _Cauchy(xzero, gamma)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        xzero, gamma = self._params_from_output(model_output)
-        distr = _Cauchy(xzero, gamma)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         xzero = model_output[:, :, :, 0]
-        gamma = self.softplus(model_output[:, :, :, 1])
-        # We need this hack as sometimes the output of the softplus is 0 in practice for Cauchy...
-        gamma[gamma < MIN_CAUCHY_GAMMA_SAMPLING] = MIN_CAUCHY_GAMMA_SAMPLING
+        gamma = _softplus_positive(model_output[:, :, :, 1])
         return xzero, gamma
 
 
 class ContinuousBernoulliLikelihood(TorchLikelihood):
+    _target_support = constraints.unit_interval
+
     def __init__(self, prior_lambda=None, prior_strength=1.0):
         """
         Continuous Bernoulli distribution.
@@ -634,7 +802,7 @@ class ContinuousBernoulliLikelihood(TorchLikelihood):
         https://en.wikipedia.org/wiki/Continuous_Bernoulli_distribution
 
         - Univariate continuous distribution.
-        - Support: open interval :math:`(0, 1)`.
+        - Support: closed interval :math:`[0, 1]`.
         - Parameter: shape :math:`\\lambda \\in (0,1)`
 
         Parameters
@@ -647,7 +815,6 @@ class ContinuousBernoulliLikelihood(TorchLikelihood):
         self.prior_lambda = prior_lambda
         _check_in_open_0_1_intvl(self.prior_lambda, "lambda")
 
-        self.sigmoid = nn.Sigmoid()
         super().__init__(
             likelihood_type=LikelihoodType.ContinuousBernoulli,
             parameter_names=["lambda"],
@@ -656,27 +823,31 @@ class ContinuousBernoulliLikelihood(TorchLikelihood):
 
     @property
     def _prior_params(self) -> tuple[Any, ...] | None:
-        return (self.prior_lambda,)
+        return (_prior_logits(self.prior_lambda),)
 
     def _distr_from_params(
         self, params: tuple[torch.Tensor, ...]
     ) -> torch.distributions.Distribution:
-        (lmbda,) = params
-        return _ContinuousBernoulli(lmbda)
-
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (model_lmbda,) = self._params_from_output(model_output)
-        distr = _ContinuousBernoulli(model_lmbda)
-        return distr.sample()
+        (logits,) = params
+        return _ContinuousBernoulli(logits=logits)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        lmbda = self.sigmoid(model_output.squeeze(dim=-1))
-        return (lmbda,)
+        # logits keep the NLL and its gradients accurate when the shape is close to 0 or 1
+        logits = model_output.squeeze(dim=-1)
+        return (logits,)
+
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        (logits,) = params
+        return (torch.sigmoid(logits),)
 
 
 class DirichletLikelihood(TorchLikelihood):
+    _target_support = _OpenSimplex()
+
     def __init__(self, prior_alphas=None, prior_strength=1.0):
         """
         Dirichlet distribution.
@@ -688,6 +859,9 @@ class DirichletLikelihood(TorchLikelihood):
           :math:`x_1, ..., x_K \\text{ with } x_i \\in (0,1),\\; \\sum_i^K{x_i}=1`.
         - Parameter: concentrations :math:`\\alpha_1, ..., \\alpha_K` with :math:`\\alpha_i > 0`.
 
+        Since the components are modeled jointly, the loss has one term per time step. When training with
+        component-specific sample weights, the weight of a time step is the mean of its component weights.
+
         Parameters
         ----------
         prior_alphas
@@ -697,7 +871,6 @@ class DirichletLikelihood(TorchLikelihood):
         """
         self.prior_alphas = prior_alphas
         _check_strict_positive(self.prior_alphas)
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Dirichlet,
             parameter_names=["alpha"],
@@ -714,19 +887,27 @@ class DirichletLikelihood(TorchLikelihood):
         (alphas,) = params
         return _Dirichlet(alphas)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (alphas,) = self._params_from_output(model_output)
-        distr = _Dirichlet(alphas)
-        return distr.sample()
+    def _nllloss(
+        self,
+        params_out: tuple[torch.Tensor, ...],
+        target: torch.Tensor,
+        sample_weight: torch.Tensor,
+    ) -> torch.Tensor:
+        # project the targets onto the simplex: targets from 16-bit precision (upcast for the computation) only
+        # sum to one within their precision
+        target = target / target.sum(dim=-1, keepdim=True)
+        return super()._nllloss(params_out, target, sample_weight)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        alphas = self.softplus(model_output.squeeze(dim=-1))
+        alphas = _softplus_positive(model_output.squeeze(dim=-1))
         return (alphas,)
 
 
 class ExponentialLikelihood(TorchLikelihood):
+    _target_support = constraints.nonnegative
+
     def __init__(self, prior_lambda=None, prior_strength=1.0):
         """
         Exponential distribution.
@@ -734,7 +915,7 @@ class ExponentialLikelihood(TorchLikelihood):
         https://en.wikipedia.org/wiki/Exponential_distribution
 
         - Univariate continuous distribution.
-        - Support: :math:`\\mathbb{R}_{>0}`.
+        - Support: :math:`\\mathbb{R}_{\\geq 0}`.
         - Parameter: rate :math:`\\lambda > 0`.
 
         Parameters
@@ -746,7 +927,6 @@ class ExponentialLikelihood(TorchLikelihood):
         """
         self.prior_lambda = prior_lambda
         _check_strict_positive(self.prior_lambda, "lambda")
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Exponential,
             parameter_names=["lambda"],
@@ -763,19 +943,16 @@ class ExponentialLikelihood(TorchLikelihood):
         (lmbda,) = params
         return _Exponential(lmbda)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (lmbda,) = self._params_from_output(model_output)
-        distr = _Exponential(lmbda)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        lmbda = self.softplus(model_output.squeeze(dim=-1))
+        lmbda = _softplus_positive(model_output.squeeze(dim=-1))
         return (lmbda,)
 
 
 class GammaLikelihood(TorchLikelihood):
+    _target_support = constraints.positive
+
     def __init__(self, prior_alpha=None, prior_beta=None, prior_strength=1.0):
         """
         Gamma distribution.
@@ -799,7 +976,6 @@ class GammaLikelihood(TorchLikelihood):
         self.prior_beta = prior_beta
         _check_strict_positive(self.prior_alpha, "alpha")
         _check_strict_positive(self.prior_beta, "beta")
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Gamma,
             parameter_names=["alpha", "beta"],
@@ -816,20 +992,17 @@ class GammaLikelihood(TorchLikelihood):
         alpha, beta = params
         return _Gamma(alpha, beta)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        alpha, beta = self._params_from_output(model_output)
-        distr = _Gamma(alpha, beta)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        alpha = self.softplus(model_output[:, :, :, 0])
-        beta = self.softplus(model_output[:, :, :, 1])
+        alpha = _softplus_positive(model_output[:, :, :, 0])
+        beta = _softplus_positive(model_output[:, :, :, 1])
         return alpha, beta
 
 
 class GeometricLikelihood(TorchLikelihood):
+    _target_support = constraints.nonnegative_integer
+
     def __init__(self, prior_p=None, prior_strength=1.0):
         """
         Geometric distribution.
@@ -849,7 +1022,6 @@ class GeometricLikelihood(TorchLikelihood):
         """
         self.prior_p = prior_p
         _check_in_open_0_1_intvl(self.prior_p, "p")
-        self.sigmoid = nn.Sigmoid()
         super().__init__(
             likelihood_type=LikelihoodType.Geometric,
             parameter_names=["p"],
@@ -858,27 +1030,31 @@ class GeometricLikelihood(TorchLikelihood):
 
     @property
     def _prior_params(self) -> tuple[Any, ...] | None:
-        return (self.prior_p,)
+        return (_prior_logits(self.prior_p),)
 
     def _distr_from_params(
         self, params: tuple[torch.Tensor, ...]
     ) -> torch.distributions.Distribution:
-        (p,) = params
-        return _Geometric(p)
-
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (p,) = self._params_from_output(model_output)
-        distr = _Geometric(p)
-        return distr.sample()
+        (logits,) = params
+        return _LogitGeometric(logits)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        p = self.sigmoid(model_output.squeeze(dim=-1))
-        return (p,)
+        # logits keep the NLL and its gradients accurate when the probability is close to 0 or 1
+        logits = model_output.squeeze(dim=-1)
+        return (logits,)
+
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        (logits,) = params
+        return (torch.sigmoid(logits),)
 
 
 class GumbelLikelihood(TorchLikelihood):
+    _target_support = constraints.real
+
     def __init__(self, prior_mu=None, prior_beta=None, prior_strength=1.0):
         """
         Gumbel distribution.
@@ -901,7 +1077,6 @@ class GumbelLikelihood(TorchLikelihood):
         self.prior_mu = prior_mu
         self.prior_beta = prior_beta
         _check_strict_positive(self.prior_beta)
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Gumbel,
             parameter_names=["mu", "beta"],
@@ -918,20 +1093,17 @@ class GumbelLikelihood(TorchLikelihood):
         mu, beta = params
         return _Gumbel(mu, beta)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        mu, beta = self._params_from_output(model_output)
-        distr = _Gumbel(mu, beta)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         mu = model_output[:, :, :, 0]
-        beta = self.softplus(model_output[:, :, :, 1])
+        beta = _softplus_positive(model_output[:, :, :, 1])
         return mu, beta
 
 
 class HalfNormalLikelihood(TorchLikelihood):
+    _target_support = constraints.nonnegative
+
     def __init__(self, prior_sigma=None, prior_strength=1.0):
         """
         Half-normal distribution.
@@ -939,7 +1111,7 @@ class HalfNormalLikelihood(TorchLikelihood):
         https://en.wikipedia.org/wiki/Half-normal_distribution
 
         - Univariate continuous distribution.
-        - Support: :math:`\\mathbb{R}_{>0}`.
+        - Support: :math:`\\mathbb{R}_{\\geq 0}`.
         - Parameter: rate :math:`\\sigma > 0`.
 
         Parameters
@@ -951,7 +1123,6 @@ class HalfNormalLikelihood(TorchLikelihood):
         """
         self.prior_sigma = prior_sigma
         _check_strict_positive(self.prior_sigma, "sigma")
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.HalfNormal,
             parameter_names=["sigma"],
@@ -968,19 +1139,16 @@ class HalfNormalLikelihood(TorchLikelihood):
         (sigma,) = params
         return _HalfNormal(sigma)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        (sigma,) = self._params_from_output(model_output)
-        distr = _HalfNormal(sigma)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        sigma = self.softplus(model_output.squeeze(dim=-1))
+        sigma = _softplus_positive(model_output.squeeze(dim=-1))
         return (sigma,)
 
 
 class LaplaceLikelihood(TorchLikelihood):
+    _target_support = constraints.real
+
     def __init__(self, prior_mu=None, prior_b=None, prior_strength=1.0):
         """
         Laplace distribution.
@@ -1003,7 +1171,6 @@ class LaplaceLikelihood(TorchLikelihood):
         self.prior_mu = prior_mu
         self.prior_b = prior_b
         _check_strict_positive(self.prior_b)
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Laplace,
             parameter_names=["mu", "b"],
@@ -1020,20 +1187,17 @@ class LaplaceLikelihood(TorchLikelihood):
         mu, b = params
         return _Laplace(mu, b)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        mu, b = self._params_from_output(model_output)
-        distr = _Laplace(mu, b)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         mu = model_output[:, :, :, 0]
-        b = self.softplus(model_output[:, :, :, 1])
+        b = _softplus_positive(model_output[:, :, :, 1])
         return mu, b
 
 
 class LogNormalLikelihood(TorchLikelihood):
+    _target_support = constraints.positive
+
     def __init__(self, prior_mu=None, prior_sigma=None, prior_strength=1.0):
         """
         Log-normal distribution.
@@ -1056,7 +1220,6 @@ class LogNormalLikelihood(TorchLikelihood):
         self.prior_mu = prior_mu
         self.prior_sigma = prior_sigma
         _check_strict_positive(self.prior_sigma, "sigma")
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.LogNormal,
             parameter_names=["mu", "sigma"],
@@ -1073,20 +1236,17 @@ class LogNormalLikelihood(TorchLikelihood):
         mu, sigma = params
         return _LogNormal(mu, sigma)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        mu, sigma = self._params_from_output(model_output)
-        distr = _LogNormal(mu, sigma)
-        return distr.sample()
-
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         mu = model_output[:, :, :, 0]
-        sigma = self.softplus(model_output[:, :, :, 1])
+        sigma = _softplus_positive(model_output[:, :, :, 1])
         return mu, sigma
 
 
 class WeibullLikelihood(TorchLikelihood):
+    _target_support = constraints.positive
+
     def __init__(self, prior_strength=1.0):
         """
         Weibull distribution.
@@ -1104,7 +1264,6 @@ class WeibullLikelihood(TorchLikelihood):
         prior_strength
             strength of the loss regularisation induced by the prior
         """
-        self.softplus = nn.Softplus()
         super().__init__(
             likelihood_type=LikelihoodType.Weibull,
             parameter_names=["lambda", "k"],
@@ -1119,18 +1278,13 @@ class WeibullLikelihood(TorchLikelihood):
         self, params: tuple[torch.Tensor, ...]
     ) -> torch.distributions.Distribution:
         lmba, k = params
-        return _Weibull(lmba, k)
-
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        lmbda, k = self._params_from_output(model_output)
-        distr = _Weibull(lmbda, k)
-        return distr.sample()
+        return _StableWeibull(lmba, k)
 
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        lmbda = self.softplus(model_output[:, :, :, 0])
-        k = self.softplus(model_output[:, :, :, 1])
+        lmbda = _softplus_positive(model_output[:, :, :, 0])
+        k = _softplus_positive(model_output[:, :, :, 1])
         return lmbda, k
 
 
@@ -1322,18 +1476,23 @@ class _ZeroInflatedDistribution(torch.distributions.Distribution):
     def __init__(
         self,
         base_distr: torch.distributions.Distribution,
-        gate: torch.Tensor,
+        gate_logits: torch.Tensor,
     ):
         """Zero-inflated version of a univariate distribution `base_distr`.
 
-        With probability `gate`, the value is zero, otherwise it is drawn from `base_distr`. For discrete
-        distributions, zeros can come from both components. For continuous distributions, zeros only come from
-        the gate (hurdle model), and `log_prob()` combines the probability mass at zero with the density elsewhere.
+        With probability `gate = sigmoid(gate_logits)`, the value is zero, otherwise it is drawn from `base_distr`.
+        For discrete distributions, zeros can come from both components. For continuous distributions, zeros only
+        come from the gate (hurdle model), and `log_prob()` combines the probability mass at zero with the density
+        elsewhere. The log-probabilities of the gate are computed from the logits, which keeps them and their
+        gradients accurate when the gate probability is close to 0 or 1.
         """
-        eps = torch.finfo(gate.dtype).eps
         self.base_distr = base_distr
-        self.gate = gate.clamp(eps, 1.0 - eps)
+        self.gate_logits = gate_logits
         super().__init__(batch_shape=base_distr.batch_shape, validate_args=False)
+
+    @property
+    def gate(self) -> torch.Tensor:
+        return torch.sigmoid(self.gate_logits)
 
     @property
     def mean(self) -> torch.Tensor:
@@ -1346,8 +1505,9 @@ class _ZeroInflatedDistribution(torch.distributions.Distribution):
             return torch.where(is_zero, torch.zeros_like(base_sample), base_sample)
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
-        log_gate = torch.log(self.gate)
-        log_not_gate = torch.log1p(-self.gate)
+        # log(gate) and log(1 - gate)
+        log_gate = F.logsigmoid(self.gate_logits)
+        log_not_gate = F.logsigmoid(-self.gate_logits)
         is_zero = value == 0
         if self.base_distr.support.is_discrete:
             log_prob_base = self.base_distr.log_prob(value)
@@ -1441,41 +1601,37 @@ class ZeroInflatedLikelihood(TorchLikelihood):
             parameter_names=likelihood.parameter_names + ["zi_p"],
         )
 
+    @property
+    def _target_support(self) -> constraints.Constraint | None:
+        base_support = self.likelihood._target_support
+        return None if base_support is None else _ZeroOr(base_support)
+
     def _params_from_output(
         self, model_output: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         params = self.likelihood._params_from_output(model_output[:, :, :, :-1])
-        gate = torch.sigmoid(model_output[:, :, :, -1])
-        return *params, gate
+        gate_logits = model_output[:, :, :, -1]
+        return *params, gate_logits
+
+    def _public_params(
+        self, params: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        *base_params, gate_logits = params
+        base_params = self.likelihood._public_params(tuple(base_params))
+        return *base_params, torch.sigmoid(gate_logits)
 
     def _distr_from_params(
         self, params: tuple[torch.Tensor, ...]
     ) -> _ZeroInflatedDistribution:
-        *base_params, gate = params
+        *base_params, gate_logits = params
         base_distr = self.likelihood._distr_from_params(tuple(base_params))
-        return _ZeroInflatedDistribution(base_distr, gate)
+        return _ZeroInflatedDistribution(base_distr, gate_logits)
 
-    def sample(self, model_output: torch.Tensor) -> torch.Tensor:
-        base_sample = self.likelihood.sample(model_output[:, :, :, :-1])
-        gate = torch.sigmoid(model_output[:, :, :, -1])
-        is_zero = torch.bernoulli(gate).bool()
+    def _sample(self, params: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        *base_params, gate_logits = params
+        base_sample = self.likelihood._sample(tuple(base_params))
+        is_zero = torch.bernoulli(torch.sigmoid(gate_logits)).bool()
         return torch.where(is_zero, torch.zeros_like(base_sample), base_sample)
-
-    def predict_likelihood_parameters(self, model_output: torch.Tensor) -> torch.Tensor:
-        num_samples, n_times, n_components, n_params = model_output.shape
-        base_params = self.likelihood.predict_likelihood_parameters(
-            model_output[:, :, :, :-1]
-        )
-        gate = torch.sigmoid(model_output[:, :, :, -1:])
-        # interleave the parameters to group them by input series component
-        params = torch.cat(
-            [
-                base_params.reshape((num_samples, n_times, n_components, n_params - 1)),
-                gate,
-            ],
-            dim=3,
-        )
-        return params.reshape((num_samples, n_times, n_components * n_params))
 
 
 """ TODO
