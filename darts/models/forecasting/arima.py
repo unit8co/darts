@@ -10,6 +10,7 @@ References
 .. [1] https://wikipedia.org/wiki/Autoregressive_integrated_moving_average
 """
 
+import inspect
 from collections.abc import Sequence
 from typing import Literal, TypeAlias
 
@@ -17,7 +18,7 @@ from sklearn.utils import check_random_state
 from statsmodels.tsa.arima.model import ARIMA as staARIMA
 
 from darts import TimeSeries
-from darts.logging import get_logger
+from darts.logging import get_logger, raise_log
 from darts.models.forecasting.forecasting_model import (
     TransferableFutureCovariatesLocalForecastingModel,
 )
@@ -28,6 +29,36 @@ logger = get_logger(__name__)
 
 
 IntOrIntSequence: TypeAlias = int | Sequence[int]
+
+# arguments of statsmodels' `ARIMA` that Darts sets itself and therefore cannot be passed by the user
+_DARTS_SET_STATSMODELS_ARGS = frozenset({
+    "endog",
+    "exog",
+    "order",
+    "seasonal_order",
+    "trend",
+})
+
+
+def _validate_model_kwargs(model_kwargs: dict) -> dict:
+    """Checks that all `model_kwargs` are accepted by statsmodels' `ARIMA` and not set by Darts."""
+    allowed = set(inspect.signature(staARIMA.__init__).parameters) - {"self"}
+    reserved = model_kwargs.keys() & _DARTS_SET_STATSMODELS_ARGS
+    if reserved:
+        raise_log(
+            ValueError(
+                f"`{sorted(reserved)}` are set by Darts and cannot be passed to `ARIMA`."
+            )
+        )
+    unknown = model_kwargs.keys() - allowed
+    if unknown:
+        raise_log(
+            ValueError(
+                f"Unknown arguments for `ARIMA`: {sorted(unknown)}. Accepted arguments are the "
+                f"statsmodels `ARIMA` arguments: {sorted(allowed - _DARTS_SET_STATSMODELS_ARGS)}."
+            )
+        )
+    return dict(model_kwargs)
 
 
 class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
@@ -47,6 +78,7 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
         random_state: int | None = None,
         add_encoders: dict | None = None,
         min_train_length: int | None = None,
+        **model_kwargs,
     ):
         """ARIMA
         ARIMA-type models extensible with exogenous variables (future covariates)
@@ -107,6 +139,10 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
             Optionally, set a custom minimum required training series length for this model to allow training on
             shorter input series. By default, Darts sets a conservative minimum length to avoid downstream issues.
             Changing this value might lead to such downstream issues. Default: ``None`` (keeps the default requirement).
+        **model_kwargs
+            Additional keyword arguments passed to statsmodels' `ARIMA` (e.g. ``enforce_stationarity``,
+            ``enforce_invertibility``, ``concentrate_scale``). Unknown names raise a ``ValueError``. The arguments
+            ``endog``, ``exog``, ``order``, ``seasonal_order`` and ``trend`` are set by Darts and cannot be passed.
 
         Examples
         --------
@@ -136,6 +172,7 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
         self.order = p, d, q
         self.seasonal_order = seasonal_order
         self.trend = trend
+        self.model_kwargs = _validate_model_kwargs(model_kwargs)
         self.model = None
 
     @property
@@ -161,6 +198,7 @@ class ARIMA(TransferableFutureCovariatesLocalForecastingModel):
             order=self.order,
             seasonal_order=self.seasonal_order,
             trend=self.trend,
+            **self.model_kwargs,
         )
         self.model = m.fit()
 
