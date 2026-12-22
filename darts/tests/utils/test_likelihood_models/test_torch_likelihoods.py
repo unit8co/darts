@@ -32,6 +32,8 @@ from darts.utils.likelihood_models.torch import (
     QuantileRegression,
     WeibullLikelihood,
     ZeroInflatedLikelihood,
+    _LogitGeometric,
+    _StableWeibull,
     _ZeroInflatedDistribution,
 )
 
@@ -585,6 +587,44 @@ class TestTorchLikelihoodNumerics:
         msg = str(exc.value)
         assert "the current batch contains invalid target values" in msg
         assert "some examples: [[0.5, 0.5, 0.5]]" in msg
+
+    def test_explicit_validate_args(self):
+        # the sample validation is opt-in per distribution and does not depend on the global default
+        weibull = _StableWeibull(torch.ones(1), torch.ones(1), validate_args=True)
+        with pytest.raises(ValueError):
+            weibull.log_prob(torch.tensor([-1.0]))
+
+        geometric = _LogitGeometric(torch.zeros(1), validate_args=True)
+        with pytest.raises(ValueError):
+            geometric.log_prob(torch.tensor([1.5]))
+
+        unchecked = _LogitGeometric(torch.zeros(1), validate_args=False)
+        assert torch.isfinite(unchecked.log_prob(torch.tensor([1.5])))
+
+    def test_gaussian_beta_nll_reference_loss(self):
+        # beta-NLL weights each element's NLL by sigma^(2 * beta), with the weight detached
+        beta = 0.5
+        likelihood = GaussianLikelihood(beta_nll=beta)
+        output = torch.randn((2, 4, 1, 2), dtype=torch.float64)
+        target = torch.randn((2, 4, 1), dtype=torch.float64)
+
+        mu, sigma = likelihood._params_from_output(output)
+        nll = -torch.distributions.Normal(mu, sigma).log_prob(target)
+        expected = (nll * sigma.detach() ** (2 * beta)).mean()
+
+        loss = likelihood.compute_loss(output, target, None)
+        torch.testing.assert_close(loss, expected)
+
+    def test_no_target_check_without_support(self, monkeypatch):
+        # a likelihood without a known target support skips the target check
+        likelihood = GaussianLikelihood()
+        target = torch.full((2, 4, 1), float("nan"))
+        with pytest.raises(ValueError):
+            likelihood.compute_loss(torch.zeros((2, 4, 1, 2)), target, None)
+
+        monkeypatch.setattr(likelihood, "_target_support", None)
+        loss = likelihood.compute_loss(torch.zeros((2, 4, 1, 2)), target, None)
+        assert torch.isnan(loss)
 
 
 class TestTorchLikelihoodInputValidation:
