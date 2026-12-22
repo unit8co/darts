@@ -217,28 +217,6 @@ class _LogitGeometric(_Geometric):
         return value * F.logsigmoid(-self.logits) + F.logsigmoid(self.logits)
 
 
-def _invalid_target_message(
-    likelihood, target: torch.Tensor, invalid: torch.Tensor
-) -> str:
-    """Builds an error message naming the target values outside the support and their positions."""
-    n_invalid, n_total = int(invalid.sum()), invalid.numel()
-    # for multivariate distributions, the mask has no component dimension and the values are vectors
-    position_names = ("sample", "time", "component")[: invalid.ndim]
-    examples = ", ".join(
-        f"{tuple(pos)} -> {value}"
-        for pos, value in zip(
-            torch.nonzero(invalid)[:5].tolist(), target[invalid][:5].tolist()
-        )
-    )
-    return (
-        f"`{type(likelihood).__name__}` requires target values within the support of the distribution "
-        f"`{likelihood._target_support}`, but found {n_invalid} out of {n_total} invalid target values "
-        f"({n_invalid / n_total:.2%}). Examples ({', '.join(position_names)}) -> value: {examples}. "
-        f"Make sure that the target series values are within the support (see the documentation of the "
-        f"likelihood), for example by transforming the series or by using another likelihood."
-    )
-
-
 class TorchLikelihood(Likelihood, ABC):
     # the support of the target values, or `None` to skip the target check; see `_check_target()`
     _target_support: constraints.Constraint | None = None
@@ -345,8 +323,18 @@ class TorchLikelihood(Likelihood, ABC):
             return
         invalid = ~self._target_support.check(target)
         if bool(invalid.any()):
+            invalid_values = _upcast(target[invalid]).detach().cpu().numpy()
+            unique_values = np.unique(
+                invalid_values, axis=0 if invalid_values.ndim > 1 else None
+            )
             raise_log(
-                ValueError(_invalid_target_message(self, target, invalid)),
+                ValueError(
+                    f"`{type(self).__name__}` requires target values within the support of the distribution "
+                    f"`{self._target_support}`, but the current batch contains invalid target values (some "
+                    f"examples: {unique_values[:5].tolist()}). Make sure that the target series values are within "
+                    f"the support (see the documentation of the likelihood), for example by transforming the series "
+                    f"or by using another likelihood."
+                )
             )
 
     @property

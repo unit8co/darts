@@ -552,8 +552,7 @@ class TestTorchLikelihoodNumerics:
             f"`{type(likelihood).__name__}` requires target values within the support"
             in msg
         )
-        assert "found 1 out of 8 invalid target values" in msg
-        assert "(1, 2, 0) -> " in msg
+        assert f"some examples: [{invalid_value}]" in msg
 
     @pytest.mark.parametrize(
         "likelihood,valid_value",
@@ -584,8 +583,8 @@ class TestTorchLikelihoodNumerics:
         with pytest.raises(ValueError) as exc:
             likelihood.compute_loss(torch.zeros((2, 4, 3, 1)), target, None)
         msg = str(exc.value)
-        assert "found 1 out of 8 invalid target values" in msg
-        assert "(sample, time) -> value: (1, 2) -> [0.5, 0.5, 0.5]" in msg
+        assert "the current batch contains invalid target values" in msg
+        assert "some examples: [[0.5, 0.5, 0.5]]" in msg
 
 
 class TestTorchLikelihoodInputValidation:
