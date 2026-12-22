@@ -592,6 +592,33 @@ class TestTimeSeries:
     def test_slice(self):
         helper_test_slice(self.series1)
 
+    def test_getitem_timestamp_slice_matches_slice(self):
+        # Slicing with timestamps must return the same points as `slice()`
+        # for bounds before the series, after it, and between grid points.
+        series = TimeSeries.from_times_and_values(
+            pd.date_range("2020-01-10", periods=6, freq="D"), np.arange(6.0)
+        )
+        days = lambda ts: [t.day for t in ts.time_index]  # noqa: E731
+        bounds = [pd.Timestamp(f"2020-01-{d:02d}") for d in range(8, 18)] + [
+            pd.Timestamp(f"2020-01-{d:02d} 12:00") for d in range(8, 18)
+        ]
+        for start in bounds:
+            for stop in bounds:
+                assert days(series[start:stop]) == days(series.slice(start, stop)), (
+                    start,
+                    stop,
+                )
+        assert days(series[: pd.Timestamp("2020-01-06")]) == []
+        assert days(series[pd.Timestamp("2020-01-10 12:00") :]) == [11, 12, 13, 14, 15]
+        assert (
+            days(
+                series[
+                    pd.Timestamp("2020-01-12 12:00") : pd.Timestamp("2020-01-12 12:00")
+                ]
+            )
+            == []
+        )
+
     @pytest.mark.parametrize(
         "times",
         [
@@ -695,7 +722,8 @@ class TestTimeSeries:
             freq_expected = pd.tseries.frequencies.to_offset(expected)
             # apply trick to resample a timestamp to the desired frequency
             start = (
-                pd.Series(index=[pd.Timestamp("2000-01-01")])
+                pd
+                .Series(index=[pd.Timestamp("2000-01-01")])
                 .resample(freq_expected)
                 .mean()
                 .index[0]

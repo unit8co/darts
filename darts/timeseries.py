@@ -5893,6 +5893,11 @@ class TimeSeries:
                     if start < 0:
                         # shift start a round-multip of `step` ahead until it lies within the index
                         start = 0 if key.step is None else start % key.step
+                    elif start < len(self) and self._time_index[start] < key.start:
+                        # `n_steps_between()` counts whole steps, so a bound falling
+                        # between two grid points lands on the previous point; move
+                        # forward so the first included point is >= `key.start`.
+                        start += 1
                 else:
                     start = 0
 
@@ -5900,6 +5905,12 @@ class TimeSeries:
                     end = n_steps_between(
                         end=key.stop, start=start_time, freq=self.freq
                     )
+                    # Clamp so a stop before the series yields an empty slice
+                    # instead of a negative Python slice, and correct a bound
+                    # that lands past `key.stop` on the grid.
+                    end = max(end, -1)
+                    if 0 <= end < len(self) and self._time_index[end] > key.stop:
+                        end -= 1
                 else:
                     end = len(self) - 1
                 key = slice(start, end + 1, key.step)
