@@ -69,7 +69,7 @@ from darts import TimeSeries
 from darts.logging import get_logger, raise_deprecation_warning, raise_log
 from darts.models.forecasting.forecasting_model import GlobalForecastingModel
 from darts.typing import TimeSeriesLike, TimeStamp
-from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
+from darts.utils.data.tabularization.data import LaggedFeatures
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
 )
@@ -112,6 +112,7 @@ class SKLearnModel(GlobalForecastingModel):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -119,7 +120,6 @@ class SKLearnModel(GlobalForecastingModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
     ):
         """Regression Model
         Can be used to fit any scikit-learn-like regressor class to predict the target time series from lagged values.
@@ -159,6 +159,18 @@ class SKLearnModel(GlobalForecastingModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -216,16 +228,6 @@ class SKLearnModel(GlobalForecastingModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
@@ -287,11 +289,11 @@ class SKLearnModel(GlobalForecastingModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
         self._warn_on_unsupported_lags(lags)
         self.multi_models = self.tabularizer.multi_models
@@ -462,12 +464,6 @@ class SKLearnModel(GlobalForecastingModel):
         horizon and all target components jointly.
 
         .. note::
-            With step-wise `future_covariates` lags (``lags_future_covariates_stepwise``), each horizon is trained
-            on its own features array: the estimator returned for ``horizon`` reads the flagged components
-            ``horizon + lag`` steps after the first predicted step, although ``lagged_feature_names`` (and
-            estimator feature importances aligned with it) only shows the base ``lag``.
-
-        .. note::
             Internally, estimators are grouped by ``output_chunk_length`` position, then by target component. For
             probabilistic models fitting quantiles (``likelihood="quantile"``), each such group contains one
             estimator per fitted quantile. Models using a single native multi-quantile
@@ -479,6 +475,12 @@ class SKLearnModel(GlobalForecastingModel):
             ``multi_models=True`` (direct), every ``horizon`` and target component has its own
             estimator. With ``multi_models=False`` (last step), a single estimator per component is
             reused for every horizon, so passing different horizons returns the same estimator.
+
+        .. note::
+            With step-wise `future_covariates` lags (``lags_future_covariates_stepwise``), each horizon is trained
+            on its own features array: the estimator returned for ``horizon`` reads the flagged components
+            ``horizon + lag`` steps after the first predicted step, although ``lagged_feature_names`` (and
+            estimator feature importances aligned with it) only shows the base ``lag``.
 
         Parameters
         ----------
@@ -574,28 +576,25 @@ class SKLearnModel(GlobalForecastingModel):
             )
         # create validation sets for MultiOutputMixin
         if val_labels.ndim == 2 and isinstance(self.model, MultiOutputMixin):
+            # the labels are ordered by horizon, then by component; the validation features of each horizon are
+            # shared by all its components (without step-wise future covariates lags, all horizons share the same
+            # features)
+            n_components = self.input_dim[TARGET]
+            val_samples_per_horizon = [
+                val_samples.horizon(h)
+                for h in range(val_labels.shape[1] // n_components)
+            ]
             val_sets, val_weights = [], []
-            if isinstance(val_samples, _StepwiseFeatureMatrix):
-                n_horizons = val_samples.n_horizons
-                n_components = val_labels.shape[1] // n_horizons
-                val_samples_per_horizon = [
-                    val_samples.horizon(h) for h in range(n_horizons)
-                ]
-                for i in range(val_labels.shape[1]):
-                    val_sets.append((
-                        val_samples_per_horizon[i // n_components],
-                        val_labels[:, i],
-                    ))
-                    if val_weight is not None:
-                        val_weights.append(val_weight[:, i])
-            else:
-                for i in range(val_labels.shape[1]):
-                    val_sets.append((val_samples, val_labels[:, i]))
-                    if val_weight is not None:
-                        val_weights.append(val_weight[:, i])
+            for i in range(val_labels.shape[1]):
+                val_sets.append((
+                    val_samples_per_horizon[i // n_components],
+                    val_labels[:, i],
+                ))
+                if val_weight is not None:
+                    val_weights.append(val_weight[:, i])
             val_weights = val_weights or None
         else:
-            val_sets = [(val_samples, val_labels)]
+            val_sets = [(val_samples.horizon(0), val_labels)]
             val_weights = [val_weight]
 
         val_set_name, val_weight_name = self.val_set_params
@@ -630,10 +629,7 @@ class SKLearnModel(GlobalForecastingModel):
             sample_weight=sample_weight,
             stride=stride,
         )
-        if data.has_stepwise:
-            features = data._to_stepwise_matrix(sample_idx=0)
-        else:
-            features = data.X[:, :, 0]
+        features = data.features.take_sample(0)
         labels, sample_weights = data.y[:, :, 0], data.sample_weights
         if sample_weights is not None:
             sample_weights = sample_weights[:, :, 0]
@@ -653,12 +649,22 @@ class SKLearnModel(GlobalForecastingModel):
         return features, labels, sample_weights
 
     def _format_samples(
-        self, samples: np.ndarray, labels: np.ndarray | None = None
-    ) -> tuple[Any, Any]:
+        self, samples: LaggedFeatures, labels: np.ndarray | None = None
+    ) -> tuple[LaggedFeatures, Any]:
         """
         Subclasses can override this method to format the samples and labels before fit and predict.
         """
         return samples, labels
+
+    def _estimator_input(self, samples: LaggedFeatures) -> Any:
+        """The features passed to the underlying model's `fit()` and `predict()`.
+
+        Only the multi-output wrapper handles horizon-dependent features (step-wise future covariates lags); models
+        with native multi-output support always have horizon-independent features.
+        """
+        return (
+            samples if isinstance(self.model, MultiOutputMixin) else samples.horizon(0)
+        )
 
     def _fit_model(
         self,
@@ -719,7 +725,7 @@ class SKLearnModel(GlobalForecastingModel):
             kwargs["verbose"] = verbose
 
         self.model.fit(
-            training_samples,
+            self._estimator_input(training_samples),
             training_labels,
             **sample_weight_kwargs,
             **kwargs,
@@ -1226,7 +1232,7 @@ class SKLearnModel(GlobalForecastingModel):
 
     def _predict(
         self,
-        x: np.ndarray,
+        x: LaggedFeatures,
         num_samples: int,
         predict_likelihood_parameters: bool,
         verbose: bool | None = None,
@@ -1239,6 +1245,7 @@ class SKLearnModel(GlobalForecastingModel):
         or the predicted distribution parameters directly.
         """
         x, _ = self._format_samples(x)
+        x = self._estimator_input(x)
         if self.likelihood is not None:
             return self.likelihood.predict(
                 model=self,
@@ -1249,8 +1256,7 @@ class SKLearnModel(GlobalForecastingModel):
             )
 
         prediction = self.model.predict(x, **kwargs)
-        k = x.shape[0]
-        return prediction.reshape(k, self.pred_dim, -1)
+        return prediction.reshape(len(x), self.pred_dim, -1)
 
     @property
     def lagged_feature_names(self) -> list[str]:
@@ -1420,6 +1426,7 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -1429,7 +1436,6 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
     ):
         """
         Extension of `SKLearnModel` for regression models that support categorical features.
@@ -1473,6 +1479,18 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -1534,21 +1552,12 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             categorical.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
         """
         super().__init__(
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -1556,7 +1565,6 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
             random_state=random_state,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
         if categorical_static_covariates is not None and not use_static_covariates:
@@ -1714,21 +1722,9 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             **kwargs,
         )
 
-    def _validate_categorical_components(self, samples):
-        """Check if categorical features are integer-encoded"""
-        if isinstance(samples, _StepwiseFeatureMatrix):
-            has_invalid = bool(
-                np.any(samples.base[:, self._categorical_indices] % 1 != 0)
-            )
-            if not has_invalid:
-                sw_cat_mask = np.isin(samples.stepwise_cols, self._categorical_indices)
-                has_invalid = bool(
-                    np.any(sw_cat_mask)
-                    and np.any(samples.stepwise_values[1:, :, sw_cat_mask] % 1 != 0)
-                )
-        else:
-            has_invalid = bool(np.any(samples[:, self._categorical_indices] % 1 != 0))
-        if has_invalid:
+    def _validate_categorical_components(self, samples: LaggedFeatures):
+        """Check if categorical features are integer-encoded (for all forecast horizons)"""
+        if np.any(samples.column_values(self._categorical_indices) % 1 != 0):
             raise_log(
                 ValueError(
                     "Categorical features must be integer-encoded, decimal values found instead."
@@ -1736,8 +1732,8 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             )
 
     def _format_samples(
-        self, samples: np.ndarray, labels: np.ndarray | None = None
-    ) -> tuple[Any, Any]:
+        self, samples: LaggedFeatures, labels: np.ndarray | None = None
+    ) -> tuple[LaggedFeatures, Any]:
         """
         Validate and format the categorical columns listed in self._categorical_indices accordingly to the model's
         requirements.
@@ -1760,6 +1756,7 @@ class RegressionModel(SKLearnModel):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -1767,7 +1764,6 @@ class RegressionModel(SKLearnModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
     ):
         """Regression Model
         Can be used to fit any scikit-learn-like regressor class to predict the target time series from lagged values.
@@ -1810,6 +1806,18 @@ class RegressionModel(SKLearnModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -1867,16 +1875,6 @@ class RegressionModel(SKLearnModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
@@ -1918,6 +1916,7 @@ class RegressionModel(SKLearnModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -1925,7 +1924,6 @@ class RegressionModel(SKLearnModel):
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
             random_state=random_state,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
 
@@ -2018,6 +2016,7 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
         lags: int | list | None = None,
         lags_past_covariates: int | list[int] | None = None,
         lags_future_covariates: tuple[int, int] | list[int] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -2025,7 +2024,6 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
     ):
         """SKLearn Classifier Model
 
@@ -2079,6 +2077,18 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -2134,16 +2144,6 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
 
         Examples
         --------
@@ -2201,11 +2201,11 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
             multi_models=multi_models,
             use_static_covariates=use_static_covariates,
             random_state=random_state,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )

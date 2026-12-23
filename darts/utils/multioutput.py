@@ -4,6 +4,7 @@ Multi-Output Models for SKLearnModel
 """
 
 import inspect
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -23,51 +24,71 @@ from sklearn.utils.validation import (
 )
 
 from darts.logging import raise_log
-from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
+from darts.utils.data.tabularization.data import LaggedFeatures
 from darts.utils.utils import ModelType
 
 
-def _fit_horizon_estimators(
-    X: _StepwiseFeatureMatrix,
-    horizon: int,
-    param_estimators: list[Any],
-    y_horizon: np.ndarray,
-    sample_weight_horizon: np.ndarray | None,
-    fit_kwargs_per_component: list[dict[str, Any]],
-) -> list[Any]:
-    """Materialize ``X.horizon(horizon)`` once and fit all component/param estimators for it."""
-    X_h = X.horizon(horizon)
-    estimators = []
-    for c_idx in range(y_horizon.shape[1]):
-        sw = (
-            sample_weight_horizon[:, c_idx]
-            if sample_weight_horizon is not None
-            else None
-        )
-        fit_kw = fit_kwargs_per_component[c_idx]
-        for est in param_estimators:
-            estimators.append(
-                _fit_estimator(
-                    est,
-                    X_h,
-                    y_horizon[:, c_idx],
-                    sample_weight=sw,
-                    **fit_kw,
-                )
+def _as_lagged_features(X) -> LaggedFeatures:
+    """Wraps plain feature arrays (without step-wise columns) as ``LaggedFeatures``."""
+    return X if isinstance(X, LaggedFeatures) else LaggedFeatures(X)
+
+
+def _horizon_groups(n_outputs: int, n_horizons: int) -> list[tuple[int, range]]:
+    """Groups the outputs (estimators) by the forecast horizon of their features.
+
+    The outputs are ordered by target (horizon first, then target component), then by parameter, as with the
+    :class:`~darts.utils.data.tabularization.output_chunk.DirectOutputStrategy`. If the features do not depend on the
+    horizon (``n_horizons=1``), each output forms its own group to fit / predict all estimators in parallel.
+    Otherwise, the outputs are grouped per horizon so that the features of each horizon are materialized only once.
+    """
+    if n_horizons == 1:
+        return [(0, range(i, i + 1)) for i in range(n_outputs)]
+    if n_outputs % n_horizons != 0:
+        raise_log(
+            ValueError(
+                f"The number of outputs ({n_outputs}) must be divisible by the number of "
+                f"feature horizons ({n_horizons})."
             )
-    return estimators
+        )
+    group_size = n_outputs // n_horizons
+    return [(h, range(h * group_size, (h + 1) * group_size)) for h in range(n_horizons)]
 
 
-def _predict_horizon_estimators(
-    X: _StepwiseFeatureMatrix,
+def _fit_group(
+    X: LaggedFeatures,
+    horizon: int,
+    tasks: list[tuple[Any, np.ndarray, np.ndarray | None, dict[str, Any]]],
+) -> list[Any]:
+    """Fits the estimators of one horizon group on the features of `horizon`."""
+    X_h = X.horizon(horizon)
+    return [
+        _fit_estimator(estimator, X_h, y, sample_weight=sample_weight, **fit_params)
+        for estimator, y, sample_weight, fit_params in tasks
+    ]
+
+
+def _predict_group(
+    X: LaggedFeatures,
     horizon: int,
     estimators: list[Any],
     method: str,
     kwargs: dict[str, Any],
 ) -> list[Any]:
-    """Materialize ``X.horizon(horizon)`` once and run ``method`` for all estimators of that horizon."""
+    """Runs `method` of the estimators of one horizon group on the features of `horizon`."""
     X_h = X.horizon(horizon)
-    return [getattr(e, method)(X_h, **kwargs) for e in estimators]
+    return [getattr(estimator, method)(X_h, **kwargs) for estimator in estimators]
+
+
+def _run_groups(
+    fn: Callable[..., list[Any]], groups: list[tuple], n_jobs: int | None
+) -> list[Any]:
+    """Runs `fn` on each group (sequentially if there is only one job, to avoid the overhead of `Parallel`), and
+    returns the flattened results."""
+    if effective_n_jobs(n_jobs) == 1:
+        results = [fn(*group) for group in groups]
+    else:
+        results = Parallel(n_jobs=n_jobs)(delayed(fn)(*group) for group in groups)
+    return [result for group_results in results for result in group_results]
 
 
 class MultiOutputMixin:
@@ -77,6 +98,8 @@ class MultiOutputMixin:
     - a modified ``fit()`` method that also slices validation data correctly. The validation data has to be passed as
       parameter ``eval_set`` in ``**fit_params``.
     - a modified ``predict()`` method which also accepts ``**kwargs`` that are passed along.
+    - support for :class:`~darts.utils.data.tabularization.data.LaggedFeatures` as features ``X``, where each
+      estimator uses the features of the forecast horizon it predicts (with step-wise future covariates lags).
     """
 
     estimator: Any
@@ -143,7 +166,7 @@ class MultiOutputMixin:
         Parameters
         ----------
         X
-            Array-like, sparse matrix of shape (n_samples, n_features).
+            Array-like, sparse matrix of shape (n_samples, n_features), or ``LaggedFeatures``.
             The input data.
         y
             Array-like, sparse matrix of shape (n_samples, n_outputs).
@@ -197,10 +220,8 @@ class MultiOutputMixin:
         ):
             fit_params.pop("verbose")
 
-        is_stepwise = isinstance(X, _StepwiseFeatureMatrix)
-        fit_params_validated = _check_method_params(
-            X.base if is_stepwise else X, fit_params
-        )
+        X = _as_lagged_features(X)
+        fit_params_validated = _check_method_params(X.base, fit_params)
         eval_set, eval_samples, eval_labels = None, None, None
         if self.eval_set_name is not None and self.eval_labels_name is not None:
             eval_samples = fit_params_validated.pop(self.eval_samples_name, None)
@@ -209,80 +230,32 @@ class MultiOutputMixin:
             eval_set = fit_params_validated.pop(self.eval_set_name, None)
         eval_weight = fit_params_validated.pop(self.eval_weight_name, None)
 
-        def _estimator_idx(i: int) -> int:
-            return i % n_params
-
-        def _target_idx(i: int) -> int:
-            return i // n_params
-
-        def _fit_kwargs_for_target(t_idx: int) -> dict[str, Any]:
-            kw: dict[str, Any] = {}
+        def _fit_task(i: int) -> tuple[Any, np.ndarray, np.ndarray | None, dict]:
+            """The estimator, labels, sample weights and fit parameters of output `i`."""
+            target_idx = i // n_params
+            fit_params_i = {}
             if eval_set is not None:
-                kw[self.eval_set_name] = [eval_set[t_idx]]
+                fit_params_i[self.eval_set_name] = [eval_set[target_idx]]
             if eval_samples is not None and eval_labels is not None:
-                kw[self.eval_samples_name] = eval_samples[t_idx]
-                kw[self.eval_labels_name] = eval_labels[t_idx]
+                fit_params_i[self.eval_samples_name] = eval_samples[target_idx]
+                fit_params_i[self.eval_labels_name] = eval_labels[target_idx]
             if eval_weight is not None:
-                kw[self.eval_weight_name] = [eval_weight[t_idx]]
-            kw.update(fit_params_validated)
-            return kw
-
-        if not is_stepwise:
-            self.estimators_ = Parallel(n_jobs=self.n_jobs)(
-                delayed(_fit_estimator)(
-                    self.param_estimators[_estimator_idx(i)],
-                    X,
-                    y[:, _target_idx(i)],
-                    sample_weight=sample_weight[:, _target_idx(i)]
-                    if sample_weight is not None
-                    else None,
-                    **_fit_kwargs_for_target(_target_idx(i)),
-                )
-                for i in range(n_outputs)
+                fit_params_i[self.eval_weight_name] = [eval_weight[target_idx]]
+            return (
+                self.param_estimators[i % n_params],
+                y[:, target_idx],
+                sample_weight[:, target_idx] if sample_weight is not None else None,
+                {**fit_params_i, **fit_params_validated},
             )
-        else:
-            n_horizons = X.n_horizons
-            if n_targets % n_horizons != 0:
-                raise_log(
-                    ValueError(
-                        f"Number of targets ({n_targets}) must be divisible by the number of "
-                        f"step-wise horizons ({n_horizons})."
-                    )
-                )
-            n_components = n_targets // n_horizons
-            self._n_components = n_components
 
-            horizon_tasks = [
-                (
-                    h,
-                    y[:, h * n_components : (h + 1) * n_components],
-                    sample_weight[:, h * n_components : (h + 1) * n_components]
-                    if sample_weight is not None
-                    else None,
-                    [
-                        _fit_kwargs_for_target(t_idx)
-                        for t_idx in range(h * n_components, (h + 1) * n_components)
-                    ],
-                )
-                for h in range(n_horizons)
-            ]
-            if effective_n_jobs(self.n_jobs) == 1:
-                per_horizon = [
-                    _fit_horizon_estimators(
-                        X, h, self.param_estimators, y_h, sw_h, fit_kws_h
-                    )
-                    for h, y_h, sw_h, fit_kws_h in horizon_tasks
-                ]
-            else:
-                # Parallelize per horizon so at most `min(n_jobs, n_horizons)` materialized
-                # horizon matrices are alive in memory simultaneously.
-                per_horizon = Parallel(n_jobs=self.n_jobs)(
-                    delayed(_fit_horizon_estimators)(
-                        X, h, self.param_estimators, y_h, sw_h, fit_kws_h
-                    )
-                    for h, y_h, sw_h, fit_kws_h in horizon_tasks
-                )
-            self.estimators_ = [est for group in per_horizon for est in group]
+        self.estimators_ = _run_groups(
+            _fit_group,
+            [
+                (X, horizon, [_fit_task(i) for i in outputs])
+                for horizon, outputs in _horizon_groups(n_outputs, X.n_horizons)
+            ],
+            self.n_jobs,
+        )
 
         if hasattr(self.estimators_[0], "n_features_in_"):
             self.n_features_in_ = self.estimators_[0].n_features_in_
@@ -291,42 +264,19 @@ class MultiOutputMixin:
 
         return self
 
-    def _predict_estimators(self, X, *, method: str, **kwargs) -> list[Any]:
-        if not isinstance(X, _StepwiseFeatureMatrix):
-            return Parallel(n_jobs=self.n_jobs)(
-                delayed(getattr(e, method))(X, **kwargs) for e in self.estimators_
-            )
-
-        n_params = len(self.param_estimators)
-        n_outputs = len(self.estimators_)
-        n_targets = n_outputs // n_params
-        n_horizons = X.n_horizons
-        n_components = getattr(self, "_n_components", n_targets // n_horizons)
-        group_size = n_components * n_params
-
-        if effective_n_jobs(self.n_jobs) == 1:
-            per_horizon = [
-                _predict_horizon_estimators(
-                    X,
-                    h,
-                    self.estimators_[h * group_size : (h + 1) * group_size],
-                    method,
-                    kwargs,
+    def _predict_estimators(self, X, method: str, **kwargs) -> list[Any]:
+        """Runs `method` of all estimators, each on the features of their horizon."""
+        X = _as_lagged_features(X)
+        return _run_groups(
+            _predict_group,
+            [
+                (X, horizon, [self.estimators_[i] for i in outputs], method, kwargs)
+                for horizon, outputs in _horizon_groups(
+                    len(self.estimators_), X.n_horizons
                 )
-                for h in range(n_horizons)
-            ]
-        else:
-            per_horizon = Parallel(n_jobs=self.n_jobs)(
-                delayed(_predict_horizon_estimators)(
-                    X,
-                    h,
-                    self.estimators_[h * group_size : (h + 1) * group_size],
-                    method,
-                    kwargs,
-                )
-                for h in range(n_horizons)
-            )
-        return [res for group in per_horizon for res in group]
+            ],
+            self.n_jobs,
+        )
 
     def predict(self, X, **kwargs):
         """Predict multi-output variable using model for each target variable.
@@ -334,7 +284,7 @@ class MultiOutputMixin:
         Parameters
         ----------
         X
-            Array-like, sparse matrix of shape (n_samples, n_features).
+            Array-like, sparse matrix of shape (n_samples, n_features), or ``LaggedFeatures``.
             The input data.
         **kwargs
             Parameters passed to the ``estimator.predict`` method of each step.
@@ -351,7 +301,7 @@ class MultiOutputMixin:
         if not hasattr(self.estimators_[0], "predict"):
             raise ValueError("The base estimator should implement a predict method")
 
-        y = self._predict_estimators(X, method="predict", **kwargs)
+        y = self._predict_estimators(X, "predict", **kwargs)
 
         if not self.is_parameter_specific:
             # return shape (n series * n samples, output_chunk_length * n_targets)
@@ -393,10 +343,9 @@ class MultiOutputClassifier(MultiOutputMixin, sk_MultiOutputClassifier):
 
     @available_if(lambda self: self._check_predict_proba())
     def predict_proba(self, X, **kwargs):
+        """Predict the class probabilities using the model for each target variable."""
         check_is_fitted(self)
-        if not isinstance(X, _StepwiseFeatureMatrix):
-            return super().predict_proba(X, **kwargs)
-        return self._predict_estimators(X, method="predict_proba", **kwargs)
+        return self._predict_estimators(X, "predict_proba", **kwargs)
 
 
 def get_multioutput_estimator_cls(model_type: ModelType) -> type[MultiOutputMixin]:

@@ -15,7 +15,6 @@ from numpy.lib.stride_tricks import sliding_window_view
 from darts import TimeSeries
 from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
-from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
 from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
 from darts.utils.utils import generate_index
@@ -192,11 +191,7 @@ def _optimized_historical_forecasts_regression(
         )
 
         # -> (n_forecasts, n_lags)
-        X = (
-            data._to_stepwise_matrix(sample_idx=0, series_idx=0)
-            if data.has_stepwise
-            else data.X[0][:, :, 0]
-        )
+        X = data.features[0].take_sample(0)
 
         # get forecast iterations and their forecast end times
         if not is_auto_regression:
@@ -231,15 +226,11 @@ def _optimized_historical_forecasts_regression(
             # -> (n_forecasts, n_lags)
             start_idx = pred_idx * n_output_steps - roll_shift
             end_idx = min(-(forecast_horizon - t_pred), 0) or None
-            current_X = X[start_idx:end_idx:stride_tabularization]
+            current_X = X.rows(slice(start_idx, end_idx, stride_tabularization))
 
             # generate `num_samples` examples for probabilistic predictions
             # -> (n_forecasts * n_samples, n_lags)
-            current_X = (
-                current_X.repeat(num_samples, axis=0)
-                if isinstance(current_X, _StepwiseFeatureMatrix)
-                else np.repeat(current_X, num_samples, axis=0)
-            )
+            current_X = current_X.repeat(num_samples)
 
             if pred_idx > 0:
                 # auto-regression requires updating current X with previous predictions;
@@ -271,14 +262,12 @@ def _optimized_historical_forecasts_regression(
 
                     # update X with matched predictions (move around axes for correct reshaping
                     # of samples)
-                    target_X = (
-                        current_X.base
-                        if isinstance(current_X, _StepwiseFeatureMatrix)
-                        else current_X
+                    current_X.set_columns(
+                        update_x_indices,
+                        np.moveaxis(
+                            predictions[:, take_y_indices, comp_idx], 1, -1
+                        ).reshape(len(current_X), -1),
                     )
-                    target_X[:, update_x_indices] = np.moveaxis(
-                        predictions[:, take_y_indices, comp_idx], 1, -1
-                    ).reshape(len(current_X), -1)
 
             # forecast shape: (n_forecasts * num_samples, n_output_steps, n_components),
             forecast = model._predict(

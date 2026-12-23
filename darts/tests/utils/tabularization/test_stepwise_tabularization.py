@@ -4,11 +4,12 @@ import pytest
 
 from darts import TimeSeries
 from darts.utils.data.tabularization import (
+    LaggedFeatures,
     LaggedInferenceData,
     LaggedTrainingData,
     Tabularizer,
 )
-from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
+from darts.utils.data.tabularization.data import _StepwiseColumns
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
     _get_lagged_indices,
@@ -173,13 +174,12 @@ class TestStepwiseTabularization:
         with pytest.raises(ValueError, match="Use `get_features\\(horizon\\)`"):
             _ = data.X
         # repr() does not touch .X and stays safe
-        assert "has_stepwise=True" in repr(data)
+        assert "LaggedFeatures" in repr(data)
 
         X_0 = data.get_features(0)
-        assert X_0 is data._X
-        np.testing.assert_array_equal(
-            data._stepwise_values[0], X_0[:, data._stepwise_cols]
-        )
+        assert X_0 is data.features.base
+        sw_cols = data.features.stepwise.cols
+        np.testing.assert_array_equal(data.features.stepwise.values(0), X_0[:, sw_cols])
 
         for h in range(ocl):
             X_h = data.get_features(h)
@@ -201,11 +201,11 @@ class TestStepwiseTabularization:
                 np.testing.assert_array_equal(X_h, ref_X)
             else:
                 assert X_h.shape == ref_X.shape
-                non_sw = np.setdiff1d(np.arange(X_h.shape[1]), data._stepwise_cols)
+                non_sw = np.setdiff1d(np.arange(X_h.shape[1]), sw_cols)
                 np.testing.assert_array_equal(X_h[:, non_sw], X_0[:, non_sw])
                 np.testing.assert_array_equal(
-                    X_h[:, data._stepwise_cols],
-                    X_0[:, data._stepwise_cols] + h,
+                    X_h[:, sw_cols],
+                    X_0[:, sw_cols] + h,
                 )
 
     @pytest.mark.parametrize("output_chunk_shift", [0, 2])
@@ -232,12 +232,11 @@ class TestStepwiseTabularization:
         )
         assert data.has_stepwise
         X_0 = data.get_features(0)
+        sw_cols = data.features.stepwise.cols
         for h in range(ocl):
             X_h = data.get_features(h)
-            np.testing.assert_array_equal(
-                X_h[:, data._stepwise_cols], X_0[:, data._stepwise_cols] + h
-            )
-            non_sw = np.setdiff1d(np.arange(X_h.shape[1]), data._stepwise_cols)
+            np.testing.assert_array_equal(X_h[:, sw_cols], X_0[:, sw_cols] + h)
+            non_sw = np.setdiff1d(np.arange(X_h.shape[1]), sw_cols)
             np.testing.assert_array_equal(X_h[:, non_sw], X_0[:, non_sw])
 
     @pytest.mark.parametrize("concatenate", [True, False])
@@ -259,35 +258,31 @@ class TestStepwiseTabularization:
         )
         assert data.has_stepwise
         X_0 = data.get_features(0)
-        # Preserves zero-copy identity for both concatenate=True and concatenate=False
-        assert X_0 is data._X
 
         if concatenate:
-            assert isinstance(X_0, np.ndarray)
-            assert isinstance(data._stepwise_values, np.ndarray)
-            assert data._stepwise_values.shape == (
-                ocl,
-                X_0.shape[0],
-                len(data._stepwise_cols),
-                1,
-            )
+            assert isinstance(data.features, LaggedFeatures)
+            # zero-copy for horizon 0
+            assert X_0 is data.features.base
+            sw_cols = data.features.stepwise.cols
+            # one window (rows, window length = 1 lag + ocl - 1, step-wise components, samples)
+            assert data.features.stepwise.windows.shape == (X_0.shape[0], ocl, 1, 1)
             for h in range(ocl):
                 X_h = data.get_features(h)
-                np.testing.assert_array_equal(
-                    X_h[:, data._stepwise_cols], X_0[:, data._stepwise_cols] + h
-                )
+                np.testing.assert_array_equal(X_h[:, sw_cols], X_0[:, sw_cols] + h)
         else:
             assert isinstance(X_0, list)
-            assert isinstance(data._stepwise_values, list)
             assert len(X_0) == 2
-            assert len(data._stepwise_values) == 2
+            assert len(data.features) == 2
+            for X_0_i, features_i in zip(X_0, data.features):
+                assert X_0_i is features_i.base
+            sw_cols = data.features[0].stepwise.cols
             for h in range(ocl):
                 X_h_list = data.get_features(h)
                 assert len(X_h_list) == 2
                 for X_h_i, X_0_i in zip(X_h_list, X_0):
                     np.testing.assert_array_equal(
-                        X_h_i[:, data._stepwise_cols],
-                        X_0_i[:, data._stepwise_cols] + h,
+                        X_h_i[:, sw_cols],
+                        X_0_i[:, sw_cols] + h,
                     )
 
     def test_last_step_strategy_has_no_stepwise_metadata(self):
@@ -311,8 +306,8 @@ class TestStepwiseTabularization:
         data_ref = tab_ref.create_lagged_data(target, future_covariates=future)
 
         assert not data_sw.has_stepwise
-        assert data_sw._stepwise_values is None
-        assert data_sw._stepwise_cols is None
+        assert data_sw.features.stepwise is None
+        assert data_sw.features.n_horizons == 1
         assert data_sw.get_features(0) is data_sw.X
         assert data_sw.get_features(2) is data_sw.X
         np.testing.assert_array_equal(data_sw.X, data_ref.X)
@@ -366,11 +361,16 @@ class TestStepwiseTabularization:
         data = tab.create_lagged_data(target, future_covariates=future)
         X_0 = data.get_features(0)
         assert X_0.shape[-1] == 3
-        assert data._stepwise_values.shape == (ocl, X_0.shape[0], 1, 3)
+        assert data.features.stepwise.windows.shape == (X_0.shape[0], ocl, 1, 3)
+        sw_cols = data.features.stepwise.cols
         for h in range(ocl):
             X_h = data.get_features(h)
+            np.testing.assert_array_equal(X_h[:, sw_cols], X_0[:, sw_cols] + h)
+        # single samples
+        features_1 = data.features.take_sample(1)
+        for h in range(ocl):
             np.testing.assert_array_equal(
-                X_h[:, data._stepwise_cols], X_0[:, data._stepwise_cols] + h
+                features_1.horizon(h), data.get_features(h)[:, :, 1]
             )
 
     def test_get_features_horizon_validation(self):
@@ -384,35 +384,46 @@ class TestStepwiseTabularization:
         data = tab.create_lagged_data(target, future_covariates=future)
 
         for bad in (-1, 3, True, 1.5):
-            with pytest.raises(IndexError):
+            with pytest.raises(ValueError, match="`horizon` must be"):
                 data.get_features(bad)
 
-        # Non-stepwise also rejects negative/invalid horizons
+        # Non-stepwise features are identical for all horizons, but negative/invalid horizons are rejected
         tab_plain = Tabularizer(
             lags=2, lags_future_covariates=[0], output_chunk_length=3
         ).fit(target, future_covariates=future)
         data_plain = tab_plain.create_lagged_data(target, future_covariates=future)
         assert data_plain.get_features(0) is data_plain.X
-        with pytest.raises(IndexError):
-            data_plain.get_features(-1)
+        assert data_plain.get_features(2) is data_plain.X
+        for bad in (-1, True, 1.5):
+            with pytest.raises(ValueError, match="`horizon` must be"):
+                data_plain.get_features(bad)
 
-    def test_get_lagged_indices_is_cached_and_invalidated_on_fit(self):
-        target, _, future = _make_series(length=20)
+    def test_get_lagged_indices_stepwise(self):
+        target, _, future = _make_series(length=20, n_future=3)
         tab = Tabularizer(
             lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise={"f0": True},
+            lags_future_covariates={"f0": [-1, 2], "f1": [0], "f2": [1, 3]},
+            lags_future_covariates_stepwise={"f0": True, "f2": True},
             output_chunk_length=3,
         ).fit(target, future_covariates=future)
 
-        first = _get_lagged_indices(tab)
-        second = _get_lagged_indices(tab)
-        assert first is second
+        indices = _get_lagged_indices(tab)
+        assert indices.extract[0] is not None and indices.extract[1] is None
+        # future features in order: f0_-1 | f1_0 | f2_1 | f0_2 | f2_3
+        stepwise = indices.stepwise
+        np.testing.assert_array_equal(stepwise.components, [0, 2])
+        np.testing.assert_array_equal(stepwise.cols, [0, 2, 3, 4])
+        np.testing.assert_array_equal(stepwise.column_components, [0, 1, 0, 1])
+        # window covers lags -1 to 3 + (ocl - 1)
+        assert stepwise.window == (-1, 5)
+        np.testing.assert_array_equal(stepwise.positions, [0, 2, 3, 4])
+        assert stepwise.n_horizons == 3
 
-        tab.fit(target, future_covariates=future)
-        assert tab._lagged_indices is None
-        third = _get_lagged_indices(tab)
-        assert third is not first
+        # without step-wise lags
+        tab_plain = Tabularizer(
+            lags=2, lags_future_covariates=[0], output_chunk_length=3
+        ).fit(target, future_covariates=future)
+        assert _get_lagged_indices(tab_plain).stepwise is None
 
     def test_autoregression_matches_inference_tabularization(self):
         target, past, future = _make_series(length=25, with_static=True)
@@ -455,37 +466,128 @@ class TestStepwiseTabularization:
             tabularizer=tab,
             num_samples=1,
         )
-        assert isinstance(ar_X, _StepwiseFeatureMatrix)
+        assert isinstance(ar_X, LaggedFeatures)
+        assert ar_X.has_stepwise
         for h in range(ocl):
             np.testing.assert_array_equal(
                 ar_X.horizon(h), inf_data.get_features(h)[-1:, :, 0]
             )
 
-    def test_stepwise_feature_matrix_operations(self):
+
+class TestLaggedFeatures:
+    @staticmethod
+    def _features(n_samples: int | None = None):
+        """Features with 4 rows, 3 columns, where column 1 is step-wise with 3 horizons: its value for horizon `h`
+        is the base value + 10 * h."""
         base = np.arange(12, dtype=float).reshape(4, 3)
-        sw_vals = np.stack([base[:, [1]], base[:, [1]] + 10.0, base[:, [1]] + 20.0])
-        sw_cols = np.array([1])
-        mat = _StepwiseFeatureMatrix(base, sw_vals, sw_cols)
+        # windows (rows, window length, components)
+        windows = base[:, [1]][:, None, :] + 10.0 * np.arange(3)[None, :, None]
+        if n_samples is not None:
+            base = np.stack([base + 100 * i for i in range(n_samples)], axis=-1)
+            windows = np.stack([windows + 100 * i for i in range(n_samples)], axis=-1)
+        stepwise = _StepwiseColumns(
+            cols=np.array([1]),
+            windows=windows,
+            positions=np.array([0]),
+            components=np.array([0]),
+            n_horizons=3,
+        )
+        return LaggedFeatures(base, stepwise)
 
-        assert mat.shape == (4, 3)
-        assert mat.ndim == 2
-        assert len(mat) == 4
-        assert mat.n_horizons == 3
-        assert mat.horizon(0) is base
-        np.testing.assert_array_equal(mat.horizon(2)[:, 1], base[:, 1] + 20.0)
+    def test_horizon(self):
+        features = self._features()
+        base = features.base
+        assert len(features) == 4
+        assert features.n_horizons == 3
+        assert features.has_stepwise
+        assert features.horizon(0) is base
+        for h in range(3):
+            X_h = features.horizon(h)
+            np.testing.assert_array_equal(X_h[:, 1], base[:, 1] + 10.0 * h)
+            np.testing.assert_array_equal(X_h[:, [0, 2]], base[:, [0, 2]])
+        # the base features are not modified
+        np.testing.assert_array_equal(base, np.arange(12).reshape(4, 3))
 
-        sliced = mat[1:3]
-        assert sliced.shape == (2, 3)
-        np.testing.assert_array_equal(sliced.horizon(1)[:, 1], base[1:3, 1] + 10.0)
+        for bad in (-1, 3, True, 1.5):
+            with pytest.raises(ValueError, match="`horizon` must be"):
+                features.horizon(bad)
 
-        repeated = sliced.repeat(2, axis=0)
-        assert repeated.shape == (4, 3)
+        plain = LaggedFeatures(base)
+        assert plain.n_horizons == 1
+        assert not plain.has_stepwise
+        assert plain.horizon(0) is base
+        assert plain.horizon(5) is base
+
+    def test_rows_repeat_and_set_columns(self):
+        features = self._features()
+        base = features.base.copy()
+
+        rows = features.rows(slice(1, 3))
+        assert len(rows) == 2
+        np.testing.assert_array_equal(rows.horizon(1)[:, 1], base[1:3, 1] + 10.0)
+
+        repeated = rows.repeat(2)
+        assert len(repeated) == 4
         np.testing.assert_array_equal(
-            repeated.horizon(1)[:, 1], np.repeat(base[1:3, 1] + 10.0, 2)
+            repeated.horizon(2)[:, 1], np.repeat(base[1:3, 1] + 20.0, 2)
         )
 
-        with pytest.raises(ValueError, match="axis=0"):
-            mat.repeat(2, axis=1)
+        repeated.set_columns([0], np.full((4, 1), -1.0))
+        for h in range(3):
+            np.testing.assert_array_equal(repeated.horizon(h)[:, 0], -1.0)
+        # the original features are not modified
+        np.testing.assert_array_equal(features.base, base)
 
-        formatted = mat.with_format_fn(lambda arr: arr * 2.0)
-        np.testing.assert_array_equal(formatted.horizon(1), mat.horizon(1) * 2.0)
+    def test_take_sample(self):
+        features = self._features(n_samples=2)
+        for sample in range(2):
+            features_s = features.take_sample(sample)
+            for h in range(3):
+                np.testing.assert_array_equal(
+                    features_s.horizon(h), features.horizon(h)[:, :, sample]
+                )
+
+    def test_formatted(self):
+        features = self._features()
+        n_calls = 0
+
+        def format_fn(arr):
+            nonlocal n_calls
+            n_calls += 1
+            return arr * 2.0
+
+        # step-wise: formatted lazily for each horizon
+        formatted = features.formatted(format_fn)
+        assert n_calls == 0
+        np.testing.assert_array_equal(formatted.horizon(1), features.horizon(1) * 2.0)
+        assert n_calls == 1
+
+        # non-step-wise: formatted once immediately
+        plain = LaggedFeatures(features.base).formatted(format_fn)
+        assert n_calls == 2
+        np.testing.assert_array_equal(plain.horizon(0), features.base * 2.0)
+        assert plain.horizon(1) is plain.horizon(0)
+        assert n_calls == 2
+
+    def test_column_values(self):
+        features = self._features()
+        values = features.column_values([0, 1])
+        assert values.shape == (3, 4, 2)
+        for h in range(3):
+            np.testing.assert_array_equal(values[h], features.horizon(h)[:, [0, 1]])
+
+        plain = LaggedFeatures(features.base)
+        np.testing.assert_array_equal(
+            plain.column_values([2]), features.base[None, :, [2]]
+        )
+
+    def test_concatenate(self):
+        f0, f1 = self._features(), self._features()
+        f1 = f1.rows(slice(2, 4))
+        concatenated = LaggedFeatures.concatenate([f0, f1])
+        assert len(concatenated) == 6
+        for h in range(3):
+            np.testing.assert_array_equal(
+                concatenated.horizon(h),
+                np.concatenate([f0.horizon(h), f1.horizon(h)]),
+            )

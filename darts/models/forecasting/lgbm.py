@@ -44,6 +44,7 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -55,7 +56,6 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """LGBM Model
@@ -95,6 +95,18 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -168,16 +180,6 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
             Optionally, string or list of strings specifying the static covariates that should be treated as categorical
             by the underlying `lightgbm.LightGBMRegressor`. The components that are specified as categorical
             must be integer-encoded.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
         **kwargs
             Additional keyword arguments passed to `lightgbm.LGBRegressor`.
 
@@ -225,6 +227,7 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -235,7 +238,6 @@ class LightGBMModel(SKLearnModelWithCategoricalFeatures):
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
             random_state=random_state,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
         )
 
     @staticmethod
@@ -400,6 +402,7 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
         lags: int | list | None = None,
         lags_past_covariates: int | list[int] | None = None,
         lags_future_covariates: tuple[int, int] | list[int] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -410,7 +413,6 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
         categorical_past_covariates: str | list[str] | None = None,
         categorical_future_covariates: str | list[str] | None = None,
         categorical_static_covariates: str | list[str] | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """LGBM Model for classification forecasting
@@ -451,6 +453,18 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -521,16 +535,6 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
             Optionally, string or list of strings specifying the static covariates that should be treated as categorical
             by the underlying `lightgbm.LightGBMRegressor`. The components that are specified as categorical
             must be integer-encoded.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
         **kwargs
             Additional keyword arguments passed to `lightgbm.LGBClassifier`.
 
@@ -572,6 +576,7 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -582,7 +587,6 @@ class LightGBMClassifierModel(_ClassifierMixin, LightGBMModel):
             categorical_past_covariates=categorical_past_covariates,
             categorical_future_covariates=categorical_future_covariates,
             categorical_static_covariates=categorical_static_covariates,
-            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             **kwargs,
         )
 

@@ -36,6 +36,7 @@ class RandomForestModel(SKLearnModel):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -44,7 +45,6 @@ class RandomForestModel(SKLearnModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """Random Forest Model
@@ -84,6 +84,18 @@ class RandomForestModel(SKLearnModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -141,16 +153,6 @@ class RandomForestModel(SKLearnModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
         **kwargs
             Additional keyword arguments passed to `sklearn.ensemble.RandomForestRegressor`.
 
@@ -212,6 +214,7 @@ class RandomForest(RandomForestModel):
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -220,7 +223,6 @@ class RandomForest(RandomForestModel):
         multi_models: bool | None = True,
         use_static_covariates: bool = True,
         random_state: int | None = None,
-        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         **kwargs,
     ):
         """Random Forest Model
@@ -263,6 +265,18 @@ class RandomForest(RandomForestModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -316,16 +330,6 @@ class RandomForest(RandomForestModel):
             that all target `series` have the same static covariate dimensionality in ``fit()`` and ``predict()``.
         random_state
             Controls the randomness for reproducible forecasting.
-        lags_future_covariates_stepwise
-            Whether the `lags_future_covariates` of a component are relative to the step forecasted by each
-            estimator ("step-wise" lags) instead of the first predicted time step of the sample. Only effective
-            with ``output_chunk_length > 1``. If a dictionary, the keys correspond to the `future_covariates`
-            component names and the values are booleans; unspecified components default to ``False`` (or to the
-            optional ``'default_lags'`` key if provided). Requires `lags_future_covariates` to be set. With
-            ``multi_models=False``, step-wise lags are equivalent to shifting the lags of the flagged components
-            by ``output_chunk_length - 1``. Note that ``lagged_feature_names`` (and derived attributes such as
-            feature importances) always display the base lag ``k``, which corresponds to ``k + h`` for the
-            estimator predicting horizon ``h``. Default: ``False``.
         **kwargs
             Additional keyword arguments passed to `sklearn.ensemble.RandomForestRegressor`.
 

@@ -19,7 +19,7 @@ from darts.models import (
     XGBClassifierModel,
     XGBModel,
 )
-from darts.utils.data.tabularization.data import _StepwiseFeatureMatrix
+from darts.utils.data.tabularization import LaggedFeatures
 from darts.utils.multioutput import MultiOutputRegressor
 
 OCL = 4
@@ -413,8 +413,8 @@ class TestStepwiseFutureLagsModels:
             random_state=0,
         )
 
-        # Verify _validate_categorical_components does NOT materialize via .horizon() (Point 9 + H3)
-        orig_horizon = _StepwiseFeatureMatrix.horizon
+        # Verify _validate_categorical_components does NOT materialize the features of each horizon
+        orig_horizon = LaggedFeatures.horizon
         horizon_calls = 0
 
         def _counting_horizon(self, h):
@@ -422,7 +422,7 @@ class TestStepwiseFutureLagsModels:
             horizon_calls += 1
             return orig_horizon(self, h)
 
-        monkeypatch.setattr(_StepwiseFeatureMatrix, "horizon", _counting_horizon)
+        monkeypatch.setattr(LaggedFeatures, "horizon", _counting_horizon)
         with pytest.raises(
             ValueError,
             match=r"^Categorical features must be integer-encoded, decimal values found instead\.$",
