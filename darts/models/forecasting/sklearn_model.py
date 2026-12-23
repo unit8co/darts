@@ -2177,7 +2177,7 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
          [0.]]
         """
 
-        model = model if model is not None else LogisticRegression(n_jobs=-1)
+        model = model if model is not None else LogisticRegression()
         if not is_classifier(model):
             raise_log(
                 ValueError(
