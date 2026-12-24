@@ -361,10 +361,11 @@ class InvertibleDataTransformer(BaseDataTransformer):
                 iterator_ = zip(self._process_series_idx(series_idx), series)
             else:
                 iterator_ = enumerate(series)
-            for idx, series_list in iterator_:
+            for i, (idx, series_list) in enumerate(iterator_):
                 data.extend(series_list)
                 transformer_selector += [idx] * len(series_list)
-                insample_list += [insample[idx] if use_insample else None] * len(
+                # `insample` is aligned with the outer position `i` in `series`
+                insample_list += [insample[i] if use_insample else None] * len(
                     series_list
                 )
 

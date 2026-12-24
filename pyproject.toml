@@ -79,7 +79,10 @@ all = ["darts[torch,notorch]"]
 [tool.uv]
 # Cooldown period for PyPI releases to mitigate supply chain attacks.
 exclude-newer = "7 days"
-exclude-newer-package = { tfc-t0 = "0 days", neuralforecast = "0 days"}
+exclude-newer-package = {docutils = "0 days"}
+# Sphinx 9.0.x/9.1.x cap docutils below 0.23, and Sphinx 9.2.0 (the only one allowing newer docutils) requires Python >= 3.13.
+# Override the cap so Python 3.11/3.12 get the patched docutils (security fix). Remove once a Sphinx release supports it on all Python versions.
+override-dependencies = ["docutils==0.23.2"]
 # Must resolve dependencies for major platforms in uv.lock
 required-environments = [
     "sys_platform == 'darwin'",
@@ -184,26 +187,26 @@ optional = [
     "tfc-t0[torch]>=0.6.0",
 ]
 release = [
-    "bump-my-version==1.3.0",
-    "docutils==0.21.2",
-    "ipykernel==7.1.0",
-    "ipython==9.7.0",
+    "bump-my-version==1.8.7",
+    "docutils==0.23.2", # see override-dependencies note above (incompatible with sphinx==9.0.4
+    "ipykernel==7.4.0",
+    "ipython==9.19.1",
     "ipython-genutils==0.2.0",
-    "ipywidgets==8.1.8",
+    "ipywidgets==8.1.9",
     "jinja2==3.1.6",
-    "jupyterlab==4.6.4",
-    "lxml-html-clean==0.4.5",
-    "myst-parser==5.0.0",
-    "nbsphinx==0.9.7",
-    "numpydoc==1.9.0",
-    "papermill==2.6.0",
-    "pydata-sphinx-theme==0.16.1",
-    "sphinx==8.1.3",
-    "sphinx-autodoc-typehints==3.0.1",
+    "jupyterlab==4.6.7",
+    "lxml-html-clean==0.4.7",
+    "myst-parser==5.2.0",
+    "nbsphinx==0.9.8",
+    "numpydoc==1.11.0",
+    "papermill==2.7.0",
+    "pydata-sphinx-theme==0.25.0",
+    "sphinx==9.0.4",
+    "sphinx-autodoc-typehints==3.6.1",
     "sphinx-copybutton==0.5.2",
-    "sphinx-design==0.6.1",
-    "tenacity==9.1.2",
-    "twine==6.2.0",
+    "sphinx-design==0.8.0",
+    "tenacity==9.2.1",
+    "twine==7.0.0",
 ]
 dev-all = [
     {include-group = "dev"},

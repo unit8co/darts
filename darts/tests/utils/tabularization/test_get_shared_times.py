@@ -3,7 +3,9 @@ from math import lcm
 import pandas as pd
 import pytest
 
-from darts.utils.data.tabularization import get_shared_times
+from darts.utils.data.tabularization.tabularization import (
+    _get_shared_times as get_shared_times,
+)
 from darts.utils.timeseries_generation import linear_timeseries
 
 

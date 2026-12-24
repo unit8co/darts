@@ -1660,6 +1660,82 @@ class TestHistoricalforecast:
         forecast2 = model.historical_forecasts(**kwargs, enable_optimization=True)
         assert forecast1 == forecast2
 
+    @pytest.mark.parametrize("multi_models", [True, False])
+    @pytest.mark.parametrize(
+        "forecast_horizon",
+        [
+            2,  # horizon <= ocl, no auto-regression
+            7,  # horizon > ocl, auto-regression
+        ],
+    )
+    @pytest.mark.parametrize(
+        "default_lags",
+        [
+            [-12],  # unused default lag is the min lag
+            [-1],  # unused default lag is the max lag
+            [
+                -12,
+                -1,
+            ],  # unused default lag is the min and max lag (contiguous with forecast start)
+            [-12, -2],  # unused default lag is the min and max lag (sparse)
+        ],
+    )
+    def test_optimized_historical_forecasts_unused_default_lags(
+        self, multi_models, forecast_horizon, default_lags
+    ):
+        # `default_lags` is declared but unused by every component. The optimized routine must return the same
+        # forecasts as the non-optimized one, which uses the declared forecastable window.
+        series = tg.sine_timeseries(length=24, column_name="a", start=0).stack(
+            tg.linear_timeseries(length=24, column_name="b", start=0)
+        )
+
+        model = LinearRegressionModel(
+            lags={"a": [-6], "b": [-4], "default_lags": default_lags},
+            output_chunk_length=2,
+            multi_models=multi_models,
+        ).fit(series)
+        kwargs = dict(
+            series=series,
+            forecast_horizon=forecast_horizon,
+            retrain=False,
+            last_points_only=False,
+        )
+        forecast1 = model.historical_forecasts(**kwargs, enable_optimization=False)
+        forecast2 = model.historical_forecasts(**kwargs, enable_optimization=True)
+        assert len(forecast1) == len(forecast2)
+        assert forecast2[-1].end_time() <= series.end_time()
+        for fc1, fc2 in zip(forecast1, forecast2):
+            assert fc1.time_index.equals(fc2.time_index)
+            np.testing.assert_array_almost_equal(fc1.values(), fc2.values())
+
+    @pytest.mark.parametrize("default_lags", [1, 12])
+    def test_historical_forecasts_unused_default_lags_retrain_unfitted(
+        self, default_lags
+    ):
+        # `retrain=True` computes the forecastable window before the model is fitted, it must use the lags of
+        # the components too, and the forecasts must end at the end of the series
+        min_tg_lag, ocl, horizon = 6, 2, 2
+        min_samples = 2
+        series = tg.sine_timeseries(length=24, column_name="a").stack(
+            tg.linear_timeseries(length=24, column_name="b")
+        )
+        model = LinearRegressionModel(
+            lags={"a": [-min_tg_lag], "b": [-4], "default_lags": [-default_lags]},
+            output_chunk_length=ocl,
+        )
+        assert not model._fit_called
+        hfc = model.historical_forecasts(
+            series=series,
+            forecast_horizon=horizon,
+            retrain=True,
+            last_points_only=False,
+        )
+        expected = len(series) - (
+            max([default_lags, min_tg_lag]) + ocl + (min_samples - 1) + (horizon - 1)
+        )
+        assert len(hfc) == expected
+        assert hfc[-1].end_time() == series.end_time()
+
     @pytest.mark.parametrize(
         "config",
         param_product(
@@ -4951,6 +5027,23 @@ class TestHistoricalforecast:
                 ):
                     assert isinstance(inv_call, list)
                     assert len(inv_call) == len(s_expected)
+
+    def test_historical_forecasts_future_cov_transformer_unsupported(self):
+        """Future covariates given to a model that does not use them must raise the explicit ValueError, also
+        when a fittable data transformer is registered for the future covariates."""
+        series = tg.linear_timeseries(length=30)
+        fc = tg.linear_timeseries(length=35)
+        model = LinearRegressionModel(lags=3)  # no `lags_future_covariates`
+        with pytest.raises(
+            ValueError, match="cannot be fit/trained with `future_covariates`"
+        ):
+            model.historical_forecasts(
+                series,
+                future_covariates=fc,
+                forecast_horizon=1,
+                retrain=True,
+                data_transformers={"future_covariates": Scaler()},
+            )
 
     def test_global_historical_forecasts_no_intersection(self):
         """Tests that the series intersection must not be empty."""

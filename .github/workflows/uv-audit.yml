@@ -31,7 +31,18 @@ jobs:
 
       - name: "Run uv audit"
         run: |
-          uv audit
+          # Ignored soupsieve advisories (transitive dependency of beautifulsoup4,
+          # used only by the release and docs tooling, not by darts itself):
+          # - Only affects Python 3.11.0-3.11.4. soupsieve 3.0.x, the only line with
+          #   fixes (3.0.2 and 4.0.0), requires Python >= 3.11.5, and the 3.0.x releases
+          #   were yanked for older Python versions. No fixed version is installable there.
+          # - On Python >= 3.11.5 the lockfile resolves to a fixed soupsieve version.
+          # Revisit when soupsieve publishes a fix for Python 3.11.0-3.11.4, or when
+          # the minimum supported Python version is raised.
+          uv audit \
+            --ignore GHSA-6655-6qjp-jx7x \
+            --ignore GHSA-7g44-g9rc-x53w \
+            --ignore GHSA-mmhr-3c5m-f64f
 
       - name: "Update dependencies"
         # only update dependencies after auditing has passed

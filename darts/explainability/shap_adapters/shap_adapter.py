@@ -219,28 +219,6 @@ class ShapAdapter(ABC):
             Explanation objects for each horizon and target component, where the SHAP values are extracted and
             reshaped for easier accessibility.
         """
-        # for models without native multioutput support (only for ``SKLearnModel`` if wrapped by MultiOutputMixin):
-        # create a nested dictionary {horizon : {target_component : shap.Explanation}} for better accessibility of
-        # the explanations
-        explanations = {}
-        if isinstance(self.explainer, dict):
-            for h in horizons:
-                tmp_n = {}
-                for t_idx, t in enumerate(self.target_components_likelihood):
-                    if t not in target_components:
-                        continue
-                    explanation = self.explainer[h - 1][t_idx](foreground_arr, **kwargs)
-                    explanation = DartsShapExplanation(
-                        values=explanation.values,
-                        data=explanation.data,
-                        base_values=explanation.base_values.ravel(),
-                        feature_names=self.feature_names,
-                        time_index=foreground_times,
-                    )
-                    tmp_n[t] = explanation
-                explanations[h] = tmp_n
-            return explanations
-
         # for models with native multioutput support:
         # the native multioutput forces us to recompute all horizons and targets; can be either
         # ``TorchForecastingModel`` or ``SKLearnModel`` with native multioutput
@@ -267,6 +245,7 @@ class ShapAdapter(ABC):
                 base_values[np.newaxis, :], repeats=values.shape[0], axis=0
             )
 
+        explanations = {}
         for h in horizons:
             tmp_n = {}
             for t_idx, t in enumerate(self.target_components_likelihood):
