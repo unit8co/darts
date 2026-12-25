@@ -174,8 +174,8 @@ dev = [
 ]
 # TODO: same macOS cap as the `torch` extra above (see the comment there), relax later on.
 torch-cpu = [
-    "torch>=2.0.0,<=2.15.0; sys_platform == 'darwin'",
-    "torch>=2.0.0; sys_platform != 'darwin'",
+    "torch>=2.6.0,<2.16.0; sys_platform == 'darwin'",
+    "torch>=2.6.0; sys_platform != 'darwin'",
 ]
 optional = [
     "mlflow>=3.0",
