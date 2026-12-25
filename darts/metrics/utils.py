@@ -876,6 +876,13 @@ def _get_error_scale(
     return scale
 
 
+def _nansum_or_nan(x: np.ndarray, axis: int) -> np.ndarray:
+    """Like `np.nansum`, but returns NaN for slices with no valid values
+    instead of 0."""
+    out = np.nansum(x, axis=axis)
+    return np.where(np.all(np.isnan(x), axis=axis), np.nan, out)
+
+
 def _safe_divide(
     numerator: np.ndarray,
     denominator: np.ndarray,
