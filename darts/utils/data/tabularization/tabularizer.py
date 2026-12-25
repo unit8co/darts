@@ -12,9 +12,7 @@ import numpy as np
 from darts.logging import raise_log
 from darts.typing import TimeSeriesLike
 from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
-from darts.utils.data.tabularization.lags import (
-    Lags,
-)
+from darts.utils.data.tabularization.lags import Lags
 from darts.utils.data.tabularization.output_chunk import (
     DirectOutputStrategy,
     LastStepOutputStrategy,
@@ -23,7 +21,9 @@ from darts.utils.data.tabularization.tabularization import (
     create_lagged_data as _create_lagged_data,
 )
 from darts.utils.data.tabularization.utils import (
+    _STEPWISE_ARG_NAME,
     FUTURE_COV,
+    FUTURE_LAGS_STEPWISE_TYPE,
     FUTURE_LAGS_TYPE,
     LAGS_KIND_KEYS,
     LAGS_TYPE,
@@ -42,6 +42,7 @@ class Tabularizer:
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         multi_models: bool | None = True,
@@ -90,6 +91,18 @@ class Tabularizer:
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises an error when
             resolving if some components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the model. Default: ``1``.
         output_chunk_shift
@@ -129,20 +142,16 @@ class Tabularizer:
                 )
             )
 
-        self.target = None if lags is None else Lags.parse(lags, kind=TARGET)
-        self.past = (
-            None
-            if lags_past_covariates is None
-            else Lags.parse(lags_past_covariates, kind=PAST_COV)
-        )
-        self.future = (
-            None
-            if lags_future_covariates is None
-            else Lags.parse(lags_future_covariates, kind=FUTURE_COV)
-        )
-
-        if self.future is not None and output_chunk_shift:
-            self.future = self.future.shifted(output_chunk_shift)
+        if (
+            lags_future_covariates is None
+            and lags_future_covariates_stepwise is not False
+        ):
+            raise_log(
+                ValueError(
+                    f"`{_STEPWISE_ARG_NAME}` requires "
+                    f"`{LAGS_KIND_KEYS[FUTURE_COV]}` to be not None."
+                )
+            )
 
         strategy_cls = (
             DirectOutputStrategy
@@ -150,6 +159,27 @@ class Tabularizer:
             else LastStepOutputStrategy
         )
         self.strategy = strategy_cls(output_chunk_length)
+
+        self.target = None if lags is None else Lags(lags, kind=TARGET)
+        self.past = (
+            None
+            if lags_past_covariates is None
+            else Lags(lags_past_covariates, kind=PAST_COV)
+        )
+        # future lags are relative to the first step of the (shifted) output chunk; step-wise future lags are
+        # relative to the output chunk steps predicted by the estimators
+        self.future = (
+            None
+            if lags_future_covariates is None
+            else Lags(
+                lags_future_covariates,
+                kind=FUTURE_COV,
+                stepwise=lags_future_covariates_stepwise,
+                horizons=self.strategy.estimator_horizons,
+                shift=output_chunk_shift,
+            )
+        )
+
         self.output_chunk_shift = output_chunk_shift
         self.use_static_covariates = use_static_covariates
 
@@ -233,7 +263,7 @@ class Tabularizer:
             else:
                 lagged_feature_names += [
                     f"{name}_{series_type}_lag{lag}"
-                    for lag in series_lags.shared
+                    for lag in series_lags.fitted_shared_lags
                     for name in components
                 ]
 
@@ -513,8 +543,21 @@ class Tabularizer:
             return self.future
         raise_log(ValueError(f"Unknown lags kind: {kind!r}."))
 
+    @property
+    def has_stepwise_future_lags(self) -> bool:
+        """Whether the features depend on the predicted output chunk step (horizon), due to step-wise future
+        covariates lags with multiple estimator horizons (``multi_models=True`` and ``output_chunk_length > 1``).
+
+        With ``multi_models=False``, the step-wise lags are the same for all estimators and the features do not
+        depend on the horizon."""
+        return (
+            self.future is not None
+            and self.future.has_stepwise
+            and len(self.strategy.estimator_horizons) > 1
+        )
+
     def extreme_lags(self, kind: LagsKind) -> tuple[int, int] | None:
-        """The minimum and maximum lag of `kind`, or ``None`` if not defined."""
+        """The minimum and maximum lag of `kind` read by any of the estimators, or ``None`` if not defined."""
         lags = self.lags_for(kind)
         return None if lags is None else lags.extreme_lags
 
@@ -525,8 +568,18 @@ class Tabularizer:
         lags = self.lags_for(kind)
         return None if lags is None else lags.fitted_component_lags
 
+    @property
+    def fitted_component_stepwise(self) -> dict[str, bool] | None:
+        """Whether each fitted future covariate component uses step-wise lags, or ``None`` if no future lags."""
+        return None if self.future is None else self.future.fitted_component_stepwise
+
     def is_component_specific(self, kind: LagsKind) -> bool:
-        """Whether the lags of `kind` were given per component (as a dictionary)."""
+        """Whether the features of `kind` are extracted with component-specific lags.
+
+        Note that with ``multi_models=False``, shared ``lags_future_covariates`` with component-specific
+        ``lags_future_covariates_stepwise`` are component-specific, since only the step-wise components are
+        shifted.
+        """
         lags = self.lags_for(kind)
         return False if lags is None else lags.is_component_specific
 

@@ -621,6 +621,7 @@ class TestSKLearnModels:
             max_samples_per_ts=max_samples_per_ts,
             stride=stride,
         )
+        training_samples = training_samples.horizon(0)
 
         # checking number of dimensions
         assert len(training_samples.shape) == 2  # samples, features
@@ -679,6 +680,7 @@ class TestSKLearnModels:
             future_covariates=self.future_covariates[0],
             max_samples_per_ts=max_samples_per_ts,
         )
+        training_samples = training_samples.horizon(0)
 
         # checking number of dimensions
         assert len(training_samples.shape) == 2  # samples, features

@@ -10,7 +10,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Sequence
 from functools import reduce
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Literal, NamedTuple, overload
 
 import numpy as np
 import pandas as pd
@@ -19,8 +19,12 @@ from numpy.lib.stride_tricks import as_strided
 from darts import TimeSeries
 from darts.logging import raise_log
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
-from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
-from darts.utils.data.tabularization.lags import Lags
+from darts.utils.data.tabularization.data import (
+    LaggedFeatures,
+    LaggedInferenceData,
+    LaggedTrainingData,
+    _StepwiseColumns,
+)
 from darts.utils.data.tabularization.utils import (
     FUTURE_COV,
     LAGS_KIND_KEYS,
@@ -171,7 +175,15 @@ def create_lagged_data(
     }
 
     # lags are identical for multiple series: pre-compute lagged features and reordered lagged features
-    lags_extract, lags_order = _get_lagged_indices(tabularizer)
+    has_stepwise = tabularizer.has_stepwise_future_lags
+    if has_stepwise and not use_moving_windows:
+        raise_log(
+            ValueError(
+                "`use_moving_windows=False` is not supported with step-wise future "
+                "covariates lags (`lags_future_covariates_stepwise`)."
+            ),
+        )
+    lagged_indices = _get_lagged_indices(tabularizer)
 
     X, y, times, sample_weights = [], [], [], []
     for i in range(max(seq_ts_lens)):
@@ -209,20 +221,29 @@ def create_lagged_data(
                     "series or change the lags definition."
                 ),
             )
+        if has_stepwise and (not series_equal_freq):
+            raise_log(
+                ValueError(
+                    f"Cannot create tabularized data for the {i}th series because target and covariates don't have "
+                    "the same frequency and some future covariates lags are step-wise "
+                    "(`lags_future_covariates_stepwise`). Either resample the series or disable step-wise lags."
+                ),
+            )
         if use_moving_windows and series_equal_freq:
-            X_i, y_i, times_i, weights_i = _create_lagged_data_by_moving_window(
-                series=target_i,
-                past_covariates=past_i,
-                future_covariates=future_i,
-                sample_weight=sample_weight_i,
-                tabularizer=tabularizer,
-                lags_extract=lags_extract,
-                lags_order=lags_order,
-                max_samples_per_ts=max_samples_per_ts,
-                check_inputs=check_inputs,
-                is_training=is_training,
-                stride=stride,
-                show_warnings=show_warnings,
+            X_i, y_i, times_i, weights_i, stepwise_i = (
+                _create_lagged_data_by_moving_window(
+                    series=target_i,
+                    past_covariates=past_i,
+                    future_covariates=future_i,
+                    sample_weight=sample_weight_i,
+                    tabularizer=tabularizer,
+                    lagged_indices=lagged_indices,
+                    max_samples_per_ts=max_samples_per_ts,
+                    check_inputs=check_inputs,
+                    is_training=is_training,
+                    stride=stride,
+                    show_warnings=show_warnings,
+                )
             )
         else:
             X_i, y_i, times_i, weights_i = _create_lagged_data_by_intersecting_times(
@@ -237,26 +258,27 @@ def create_lagged_data(
                 stride=stride,
                 show_warnings=show_warnings,
             )
+            stepwise_i = None
         X_i = _add_static_covariates_to_lagged_data(
             features=X_i,
             series=target_i,
             tabularizer=tabularizer,
         )
-        X.append(X_i)
+        X.append(LaggedFeatures(X_i, stepwise_i))
         y.append(y_i)
         times.append(times_i)
         if weights_i is not None:
             sample_weights.append(weights_i)
 
     if concatenate:
-        X = np.concatenate(X, axis=0)
+        X = X[0] if len(X) == 1 else LaggedFeatures.concatenate(X)
 
     feature_names = list(tabularizer.feature_names)
     label_names = list(tabularizer.label_names)
 
     if not is_training:
         return LaggedInferenceData(
-            X=X,
+            features=X,
             times=times,
             feature_names=feature_names,
             label_names=label_names,
@@ -271,7 +293,7 @@ def create_lagged_data(
         sample_weights = None
 
     return LaggedTrainingData(
-        X=X,
+        features=X,
         y=y,
         times=times,
         sample_weights=sample_weights,
@@ -365,11 +387,34 @@ def _add_static_covariates_to_lagged_data(
     return features
 
 
-def _get_lagged_indices(tabularizer: Tabularizer):
-    """Computes and returns:
+class _StepwiseIndices(NamedTuple):
+    """Extraction indices of the step-wise future covariates columns (see :class:`_StepwiseColumns`)."""
 
-    - the lagged feature indices for extraction from windows
-    - the reordered indices to apply after the window extraction (in case of component specific lags)
+    # the future covariates components with step-wise lags
+    components: np.ndarray
+    # per step-wise column, in feature order: the position within the future covariates features, the index in
+    # `components`, and the position in the step-wise window for horizon `0`
+    cols: np.ndarray
+    column_components: np.ndarray
+    positions: np.ndarray
+    # the first and last lag covered by the step-wise window (including all horizons)
+    window: tuple[int, int]
+    n_horizons: int
+
+
+class _LaggedIndices(NamedTuple):
+    """Feature extraction indices of the target, past covariates and future covariates lags."""
+
+    # per lags kind: the lagged feature indices for extraction from windows, and the reordered indices to apply
+    # after the window extraction (in case of component specific lags)
+    extract: list[np.ndarray | list[np.ndarray] | None]
+    order: list[np.ndarray | slice | None]
+    # the step-wise future covariates columns (if any)
+    stepwise: _StepwiseIndices | None
+
+
+def _get_lagged_indices(tabularizer: Tabularizer) -> _LaggedIndices:
+    """Computes the feature extraction indices of the target, past and future covariates lags.
 
     Assumes that all input series share identical component order.
     """
@@ -386,7 +431,7 @@ def _get_lagged_indices(tabularizer: Tabularizer):
         # the window) corresponds to time `t - min_lag_i`. The negative index of the time
         # `t + lag_i` within this window is, therefore, `-1 + lag_i + min_lag_i`:
         if not lags_i.is_component_specific:
-            lags_extract_i = np.array(lags_i.shared, dtype=int)
+            lags_extract_i = np.array(lags_i.fitted_shared_lags, dtype=int)
             # Feats are already grouped by lags and ordered
             lags_order_i = slice(None)
         else:
@@ -400,7 +445,65 @@ def _get_lagged_indices(tabularizer: Tabularizer):
             lags_order_i = np.concatenate(lags_extract_i).argsort(**STABLE_SORT_KWARGS)
         lags_extract.append(lags_extract_i)
         lags_order.append(lags_order_i)
-    return lags_extract, lags_order
+
+    return _LaggedIndices(
+        extract=lags_extract,
+        order=lags_order,
+        stepwise=_get_stepwise_indices(tabularizer),
+    )
+
+
+def _get_stepwise_indices(tabularizer: Tabularizer) -> _StepwiseIndices | None:
+    """Computes the extraction indices of the step-wise future covariates columns."""
+    future_lags = tabularizer.future
+    if future_lags is None or not tabularizer.has_stepwise_future_lags:
+        return None
+
+    comp_lags = [
+        np.array(c_lags, dtype=int)
+        for c_lags in future_lags.fitted_component_lags.values()
+    ]
+    comp_is_stepwise = list(future_lags.fitted_component_stepwise.values())
+
+    # the lag, component and step-wise flag of every future covariates feature, in feature order (stable sort by
+    # lag, then by component; identical for shared and component-specific lags)
+    lags = np.concatenate(comp_lags)
+    comps = np.concatenate([
+        np.full(len(c_lags), c) for c, c_lags in enumerate(comp_lags)
+    ])
+    order = lags.argsort(**STABLE_SORT_KWARGS)
+    lags, comps = lags[order], comps[order]
+
+    cols = np.flatnonzero(np.array(comp_is_stepwise)[comps])
+    components, column_components = np.unique(comps[cols], return_inverse=True)
+    lags_stepwise = lags[cols]
+    n_horizons = len(tabularizer.strategy.estimator_horizons)
+    window = (
+        int(lags_stepwise.min()),
+        int(lags_stepwise.max()) + n_horizons - 1,
+    )
+    return _StepwiseIndices(
+        components=components,
+        cols=cols,
+        column_components=column_components,
+        positions=lags_stepwise - window[0],
+        window=window,
+        n_horizons=n_horizons,
+    )
+
+
+def _stepwise_columns(
+    windows: np.ndarray, indices: _StepwiseIndices, cols_offset: int
+) -> _StepwiseColumns:
+    """The step-wise columns from the `windows` with shape ``(n_rows, window_length, n_components[, n_samples])``
+    covering the step-wise lags, and the position `cols_offset` of the future covariates features."""
+    return _StepwiseColumns(
+        cols=indices.cols + cols_offset,
+        windows=windows,
+        positions=indices.positions,
+        components=indices.column_components,
+        n_horizons=indices.n_horizons,
+    )
 
 
 def _create_lagged_data_by_moving_window(
@@ -409,14 +512,19 @@ def _create_lagged_data_by_moving_window(
     future_covariates: TimeSeries | None,
     sample_weight: TimeSeries | None,
     tabularizer: Tabularizer,
-    lags_extract: list[np.ndarray | None],
-    lags_order: list[np.ndarray | None],
+    lagged_indices: _LaggedIndices,
     max_samples_per_ts: int | None,
     check_inputs: bool,
     is_training: bool,
     stride: int,
     show_warnings: bool = True,
-) -> tuple[np.ndarray, np.ndarray | None, pd.Index, np.ndarray | None]:
+) -> tuple[
+    np.ndarray,
+    np.ndarray | None,
+    pd.Index,
+    np.ndarray | None,
+    _StepwiseColumns | None,
+]:
     """
     Helper function called by `create_lagged_data` that computes `X`, `y`, and `times` by
     extracting 'moving windows' from each series using the `strided_moving_window`
@@ -457,7 +565,13 @@ def _create_lagged_data_by_moving_window(
             )
     sample_weight_vals = _extract_sample_weight(sample_weight, series)
 
-    time_bounds = _get_shared_times_bounds(*feature_times)
+    # a specified series whose feature times are empty shares no time with the others, but
+    # `_get_shared_times_bounds()` ignores empty entries: check them here to report it as such
+    time_bounds = (
+        None
+        if any(times_i is not None and not len(times_i) for times_i in feature_times)
+        else _get_shared_times_bounds(*feature_times)
+    )
     if time_bounds is None:
         raise_log(
             ValueError(
@@ -485,19 +599,19 @@ def _create_lagged_data_by_moving_window(
     start_time = times[0]
     # Construct features array X:
     X = []
+    stepwise = None
     start_time_idx = None
     target_start_time_idx = None
-    for i, (series_i, lags_extract_i, lags_order_i, min_lag_i, max_lag_i) in enumerate(
-        zip(
-            [series, past_covariates, future_covariates],
-            lags_extract,
-            lags_order,
-            min_lags,
-            max_lags,
-        )
+    for kind, series_i, lags_extract_i, lags_order_i, min_lag_i, max_lag_i in zip(
+        lag_kinds(),
+        [series, past_covariates, future_covariates],
+        lagged_indices.extract,
+        lagged_indices.order,
+        min_lags,
+        max_lags,
     ):
         series_and_lags_specified = min_lag_i is not None
-        is_target_series = is_training and (i == 0)
+        is_target_series = is_training and kind == TARGET
         if is_target_series or series_and_lags_specified:
             # get the position of `start_time` relative to the beginning of the current series
             start_time_idx = n_steps_between(
@@ -529,6 +643,27 @@ def _create_lagged_data_by_moving_window(
             lagged_vals = _extract_lagged_vals_from_windows(
                 windows, lags_extract_i, lags_shift=min_lag_i - 1
             )
+            if kind == FUTURE_COV and lagged_indices.stepwise is not None:
+                # step-wise future covariates: the window covering the step-wise lags of all horizons
+                stepwise_indices = lagged_indices.stepwise
+                window_start, window_end = stepwise_indices.window
+                window_end_idx = window_end + min_lag_i
+                # -> (n_rows, window_length, n_stepwise_components, n_samples)
+                stepwise_windows = np.moveaxis(
+                    windows[
+                        :,
+                        stepwise_indices.components,
+                        :,
+                        window_start + min_lag_i - 1 : window_end_idx or None,
+                    ],
+                    -1,
+                    1,
+                )
+                stepwise = _stepwise_columns(
+                    stepwise_windows,
+                    stepwise_indices,
+                    cols_offset=sum(X_i.shape[1] for X_i in X),
+                )
             # extract and append the reordered lagged values
             X.append(lagged_vals[:, lags_order_i])
         # Cache `start_time_idx` for label creation:
@@ -576,7 +711,7 @@ def _create_lagged_data_by_moving_window(
         y, weights = y_and_weights
     else:
         y, weights = None, None
-    return X, y, times, weights
+    return X, y, times, weights, stepwise
 
 
 def _extract_lagged_vals_from_windows(
@@ -700,7 +835,7 @@ def _create_lagged_data_by_intersecting_times(
         lags_i = None
         lags_object = tabularizer.lags_for(kind)
         if lags_object is not None:
-            lags_i = lags_object.shared
+            lags_i = lags_object.fitted_shared_lags
             if lags_i is None:  # pragma: no cover
                 raise_log(
                     ValueError(
@@ -787,12 +922,14 @@ def _create_lagged_data_autoregression(
     covariate_matrices: dict[str, np.ndarray],
     tabularizer: Tabularizer,
     num_samples: int,
-) -> np.ndarray:
+) -> LaggedFeatures:
     """Extract lagged data from target, past covariates and future covariates for auto-regression
     with SKLearnModels.
     """
     series_length = len(series)
     shift = tabularizer.strategy.feature_lag_offset
+    stepwise_indices = _get_stepwise_indices(tabularizer)
+    stepwise = None
     X = []
     for series_type in lag_kinds():
         lags = tabularizer.lags_for(series_type)
@@ -813,7 +950,9 @@ def _create_lagged_data_autoregression(
 
         if not lags.is_component_specific:
             # for global lags over all components, directly extract lagged values from the data
-            lagged_data = values_matrix[:, [lag + lags_shift for lag in lags.shared]]
+            lagged_data = values_matrix[
+                :, [lag + lags_shift for lag in lags.fitted_shared_lags]
+            ]
         else:
             # for component-specific lags, sort by lags and components and then extract
             lagged_data = _extract_component_lags_autoregression(
@@ -821,27 +960,38 @@ def _create_lagged_data_autoregression(
                 component_lags=lags.fitted_component_lags,
                 lags_shift=lags_shift,
             )
+        if series_type == FUTURE_COV and stepwise_indices is not None:
+            # step-wise future covariates: the window covering the step-wise lags of all horizons
+            window_start, window_end = stepwise_indices.window
+            # -> (n_rows, window_length, n_stepwise_components)
+            stepwise_windows = values_matrix[
+                :, window_start + lags_shift : window_end + lags_shift + 1
+            ][:, :, stepwise_indices.components]
+            stepwise = _stepwise_columns(
+                stepwise_windows,
+                stepwise_indices,
+                cols_offset=sum(block.shape[1] for block in X),
+            )
         X.append(lagged_data.reshape(series_length * num_samples, -1))
     # concatenate retrieved lags
     X = np.concatenate(X, axis=1)
 
     if (
-        not tabularizer.use_static_covariates
-        or tabularizer.static_covariates_shape is None
+        tabularizer.use_static_covariates
+        and tabularizer.static_covariates_shape is not None
     ):
-        return X
-
-    # Need to split up `X` into three equally-sized sub-blocks
-    # corresponding to each timeseries in `series`, so that
-    # static covariates can be added to each block; valid since
-    # each block contains same number of observations:
-    X = np.split(X, series_length, axis=0)
-    X = _add_static_covariates_to_lagged_data(
-        features=X,
-        series=series,
-        tabularizer=tabularizer,
-    )
-    return np.concatenate(X, axis=0)
+        # Need to split up `X` into three equally-sized sub-blocks
+        # corresponding to each timeseries in `series`, so that
+        # static covariates can be added to each block; valid since
+        # each block contains same number of observations:
+        X = np.split(X, series_length, axis=0)
+        X = _add_static_covariates_to_lagged_data(
+            features=X,
+            series=series,
+            tabularizer=tabularizer,
+        )
+        X = np.concatenate(X, axis=0)
+    return LaggedFeatures(X, stepwise)
 
 
 def _extract_component_lags_autoregression(
@@ -1028,22 +1178,20 @@ def _get_feature_times(
         [series, past_covariates, future_covariates],
     ):
         kind: LagsKind
-        lags_i = tabularizer.lags_for(kind)
+        lags_extent = tabularizer.extreme_lags(kind)
         if series_i is not None:
             _check_series_length(
                 series=series_i,
-                lags=lags_i,
+                lags_extent=lags_extent,
                 output_chunk_length=output_chunk_length,
                 output_chunk_shift=output_chunk_shift,
                 is_training=is_training,
                 kind=kind,
             )
         series_specified = series_i is not None
-        lags_specified = lags_i is not None
+        lags_specified = lags_extent is not None
         is_label_series = is_training and kind == TARGET
         times_i = series_i.time_index if series_specified else None
-        # ``resolved_extreme_lags`` (not ``extreme_lags``) for component-specific lags with ``default_lags``.
-        lags_extent = lags_i.extreme_lags if lags_specified else None
         max_lag_i = -lags_extent[0] if lags_specified else None
         min_lag_i = -lags_extent[1] if lags_specified else None
         if is_label_series:
@@ -1398,23 +1546,23 @@ def _all_equal_freq(*series: TimeSeries | None) -> bool:
 
 def _check_series_length(
     series: TimeSeries,
-    lags: Lags | None,
+    lags_extent: tuple[int, int] | None,
     output_chunk_length: int,
     output_chunk_shift: int,
     is_training: bool,
     kind: LagsKind,
 ) -> None:
     """
-    Throws `ValueError` if `series` is too short for specified `lags` and, when `is_training`, `output_chunk_length`.
+    Throws `ValueError` if `series` is too short for specified `lags_extent` and, when `is_training`,
+    `output_chunk_length`.
     """
     is_target = kind == TARGET
     is_label_series = is_training and is_target
-    lags_specified = lags is not None
+    lags_specified = lags_extent is not None
 
     if not (is_label_series or lags_specified):
         return
 
-    lags_extent = lags.extreme_lags if lags_specified else None
     if is_label_series:
         minimum_len = (
             (-lags_extent[0] if lags_specified else 0)

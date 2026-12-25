@@ -22,6 +22,7 @@ https://github.com/unit8co/darts/blob/master/INSTALL.md
 """
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -35,7 +36,12 @@ from darts.models.forecasting.sklearn_model import (
     _ClassifierMixin,
 )
 from darts.typing import TimeSeriesLike
-from darts.utils.data.tabularization.utils import FUTURE_LAGS_TYPE, LAGS_TYPE
+from darts.utils.data.tabularization.data import LaggedFeatures
+from darts.utils.data.tabularization.utils import (
+    FUTURE_LAGS_STEPWISE_TYPE,
+    FUTURE_LAGS_TYPE,
+    LAGS_TYPE,
+)
 from darts.utils.likelihood_models.base import LikelihoodType
 from darts.utils.likelihood_models.sklearn import (
     MultiQuantileRegression,
@@ -44,12 +50,17 @@ from darts.utils.likelihood_models.sklearn import (
 )
 
 
+def _to_catboost_df(arr: np.ndarray, cat_dtypes: dict[int, type]) -> pd.DataFrame:
+    return pd.DataFrame(arr).astype(cat_dtypes)
+
+
 class CatBoostModel(SKLearnModelWithCategoricalFeatures):
     def __init__(
         self,
         lags: LAGS_TYPE | None = None,
         lags_past_covariates: LAGS_TYPE | None = None,
         lags_future_covariates: FUTURE_LAGS_TYPE | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -100,6 +111,18 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -228,6 +251,7 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,
@@ -440,8 +464,8 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         return "cat_features"
 
     def _format_samples(
-        self, samples: np.ndarray, labels: np.ndarray | None = None
-    ) -> tuple[Any, Any]:
+        self, samples: LaggedFeatures, labels: np.ndarray | None = None
+    ) -> tuple[LaggedFeatures, Any]:
         """
         CatBoost currently only supports categorical features as int.
         If categorical features are specified, the samples are converted into a pandas DataFrame and categorical
@@ -450,8 +474,8 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         samples, labels = super()._format_samples(samples, labels=labels)
         if len(self._categorical_indices) != 0:
             # transform into pandas df and cast categorical columns to int
-            samples = pd.DataFrame(samples)
-            samples = samples.astype({col: int for col in self._categorical_indices})
+            cat_dtypes = {col: int for col in self._categorical_indices}
+            samples = samples.formatted(partial(_to_catboost_df, cat_dtypes=cat_dtypes))
         return samples, labels
 
 
@@ -473,6 +497,7 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
         lags: int | list | None = None,
         lags_past_covariates: int | list[int] | None = None,
         lags_future_covariates: tuple[int, int] | list[int] | None = None,
+        lags_future_covariates_stepwise: FUTURE_LAGS_STEPWISE_TYPE = False,
         output_chunk_length: int = 1,
         output_chunk_shift: int = 0,
         add_encoders: dict | None = None,
@@ -523,6 +548,18 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
             using multiple series) and the values correspond to the component lags (tuple or list of integers). The key
             'default_lags' can be used to provide default lags for un-specified components. Raises and error if some
             components are missing and the 'default_lags' key is not provided.
+        lags_future_covariates_stepwise
+            Whether the `lags_future_covariates` of a component are relative to the output chunk step predicted by
+            each estimator ("step-wise" lags) instead of the first step of the output chunk. E.g. with step-wise
+            lags ``[0]``, the estimator predicting step ``h`` reads the future covariates at step ``h``. Only
+            effective with ``output_chunk_length > 1``. If a boolean, applies to all components. If a dictionary,
+            the keys correspond to the `future_covariates` component names and the values are booleans; omitted
+            components default to ``False``, unless the key ``'default_lags'`` is given. Requires
+            `lags_future_covariates`. With ``multi_models=False``, the single estimator predicts the last step of
+            the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
+            derived attributes such as feature importances) show the lags read by the estimator of the first
+            predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
+            step ``h``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -633,6 +670,7 @@ class CatBoostClassifierModel(_ClassifierMixin, CatBoostModel):
             lags=lags,
             lags_past_covariates=lags_past_covariates,
             lags_future_covariates=lags_future_covariates,
+            lags_future_covariates_stepwise=lags_future_covariates_stepwise,
             output_chunk_length=output_chunk_length,
             output_chunk_shift=output_chunk_shift,
             add_encoders=add_encoders,

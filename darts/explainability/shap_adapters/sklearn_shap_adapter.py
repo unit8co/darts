@@ -311,6 +311,15 @@ class SKLearnShapAdapter(ShapAdapter):
                 )
             )
 
+        if model.tabularizer.has_stepwise_future_lags:
+            raise_log(
+                ValueError(
+                    "Invalid `lags_future_covariates_stepwise` value. Currently, "
+                    "ShapExplainer does not support SKLearnModels with "
+                    "step-wise future covariates lags."
+                )
+            )
+
 
 def _sample_arrays(*arrays, n_samples: int | None = None):
     """Shuffle arrays in a consistent way.

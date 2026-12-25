@@ -356,3 +356,210 @@ class TestForecastConfig:
 
         with pytest.raises(ValueError, match="must be provided"):
             config.create_lagged_data(None)
+
+
+class TestTabularizerStepwise:
+    @pytest.mark.parametrize(
+        "stepwise",
+        [True, {"f1": True}, {"f1": False}, {"default_lags": False}],
+    )
+    def test_stepwise_without_future_lags_raises(self, stepwise):
+        with pytest.raises(ValueError, match="requires `lags_future_covariates`"):
+            Tabularizer(
+                lags=2,
+                output_chunk_length=3,
+                lags_future_covariates_stepwise=stepwise,
+            )
+
+    def test_output_chunk_length_one_is_noop_but_validates_flag_and_keys(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            output_chunk_length=1,
+            lags_future_covariates_stepwise=True,
+        )
+        assert not tab.has_stepwise_future_lags
+        assert tab.extreme_lags("future") == (0, 0)
+
+        with pytest.raises(ValueError, match="must be a boolean or a dictionary"):
+            Tabularizer(
+                lags=2,
+                lags_future_covariates=[0],
+                output_chunk_length=1,
+                lags_future_covariates_stepwise="bad",
+            )
+
+        # Unknown dict keys are still validated in fit() even with output_chunk_length=1
+        tab_typo = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            output_chunk_length=1,
+            lags_future_covariates_stepwise={"typo": False},
+        )
+        assert not tab_typo.has_stepwise_future_lags
+        with pytest.raises(ValueError, match="not present in the series"):
+            _fit(tab_typo, ["target"], future=["f1", "f2"])
+
+        # Valid dict key with output_chunk_length=1 fits cleanly and stays no-op
+        tab_ok = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            output_chunk_length=1,
+            lags_future_covariates_stepwise={"f1": True},
+        )
+        _fit(tab_ok, ["target"], future=["f1", "f2"])
+        assert not tab_ok.has_stepwise_future_lags
+        assert tab_ok.extreme_lags("future") == (0, 0)
+
+    def test_direct_strategy_extreme_lags_with_shift_and_unused_default(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates={"f1": [0], "f2": [1], "default_lags": [10]},
+            lags_future_covariates_stepwise={"f1": True},
+            output_chunk_length=4,
+            output_chunk_shift=2,
+            multi_models=True,
+        )
+        assert tab.has_stepwise_future_lags
+        # Pre-fit includes default_lags (10 + shift 2 = 12)
+        assert tab.extreme_lags("future") == (2, 12)
+
+        _fit(tab, ["target"], future=["f1", "f2"])
+        # Post-fit excludes unused default_lags: f1 -> 2 + 3 = 5, f2 -> 3
+        assert tab.extreme_lags("future") == (2, 5)
+        assert tab.fitted_component_stepwise == {"f1": True, "f2": False}
+
+    def test_last_step_strategy_shifts_shared_stepwise_lags(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=4,
+            output_chunk_shift=1,
+            multi_models=False,
+        )
+        assert isinstance(tab.strategy, LastStepOutputStrategy)
+        assert not tab.has_stepwise_future_lags
+        # lag 0 + shift 1 + (ocl - 1 = 3) = 4
+        assert tab.extreme_lags("future") == (4, 4)
+
+        _fit(tab, ["target"], future=["f1", "f2"])
+        assert not tab.is_component_specific("future")
+        # the features are extracted with the lags of the last output chunk step
+        assert tab.fitted_component_lags("future") == {"f1": (4,), "f2": (4,)}
+        assert tab.fitted_component_stepwise == {"f1": True, "f2": True}
+        assert tab.extreme_lags("future") == (4, 4)
+
+    def test_last_step_strategy_shifts_stepwise_component_lags(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates={"f1": [0], "f2": [0]},
+            lags_future_covariates_stepwise={"f1": True},
+            output_chunk_length=4,
+            multi_models=False,
+        )
+        # Never reports per-horizon step-wise under LastStepOutputStrategy
+        assert not tab.has_stepwise_future_lags
+        # Pre-fit extreme_lags still includes the horizon offset conservatively
+        assert tab.extreme_lags("future") == (0, 3)
+
+        _fit(tab, ["target"], future=["f1", "f2"])
+        assert not tab.has_stepwise_future_lags
+        assert tab.extreme_lags("future") == (0, 3)
+        assert tab.fitted_component_lags("future") == {"f1": (3,), "f2": (0,)}
+        assert tab.feature_names == [
+            "target_target_lag-2",
+            "target_target_lag-1",
+            "f2_futcov_lag0",
+            "f1_futcov_lag3",
+        ]
+
+    def test_last_step_strategy_partial_stepwise_on_shared_lags_and_refit(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise={"f1": True},
+            output_chunk_length=4,
+            multi_models=False,
+        )
+        assert not tab.has_stepwise_future_lags
+        # only the step-wise components are shifted: the lags are component-specific (before and after fit)
+        assert tab.is_component_specific("future")
+        assert tab.extreme_lags("future") == (0, 3)
+
+        _fit(tab, ["target"], future=["f1", "f2"])
+        assert not tab.has_stepwise_future_lags
+        assert tab.is_component_specific("future")
+        assert tab.fitted_component_lags("future") == {"f1": (3,), "f2": (0,)}
+        assert tab.feature_names == [
+            "target_target_lag-2",
+            "target_target_lag-1",
+            "f2_futcov_lag0",
+            "f1_futcov_lag3",
+        ]
+
+        # Idempotent refit on a series with an additional component
+        _fit(tab, ["target"], future=["f1", "f2", "f3"])
+        assert tab.fitted_component_lags("future") == {
+            "f1": (3,),
+            "f2": (0,),
+            "f3": (0,),
+        }
+
+    def test_last_step_strategy_opt_out_stepwise_on_shared_lags_and_refit(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise={"f1": False, "default_lags": True},
+            output_chunk_length=4,
+            multi_models=False,
+        )
+        assert not tab.has_stepwise_future_lags
+        assert tab.is_component_specific("future")
+        assert tab.extreme_lags("future") == (0, 3)
+
+        # Fitted on ["f1"] only: no component is step-wise -> no shift
+        _fit(tab, ["target"], future=["f1"])
+        assert tab.is_component_specific("future")
+        assert tab.extreme_lags("future") == (0, 0)
+        assert tab.fitted_component_lags("future") == {"f1": (0,)}
+
+        # Refitted on ["f1", "f2"]: default_lags=True triggers for f2 -> shifts f2
+        _fit(tab, ["target"], future=["f1", "f2"])
+        assert tab.is_component_specific("future")
+        assert tab.extreme_lags("future") == (0, 3)
+        assert tab.fitted_component_lags("future") == {"f1": (0,), "f2": (3,)}
+
+    @pytest.mark.parametrize("multi_models", [True, False])
+    @pytest.mark.parametrize(
+        "stepwise", [True, {"f1": True, "f2": True}, {"default_lags": True}]
+    )
+    def test_equivalent_stepwise_flags_give_identical_features(
+        self, multi_models, stepwise
+    ):
+        """All components step-wise, as boolean or dictionary flags, gives the same lags and feature names, and
+        `is_component_specific` does not change when fitting."""
+        ref = Tabularizer(
+            lags=2,
+            lags_future_covariates=[-2, 0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=4,
+            multi_models=multi_models,
+        )
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[-2, 0],
+            lags_future_covariates_stepwise=stepwise,
+            output_chunk_length=4,
+            multi_models=multi_models,
+        )
+        is_component_specific = tab.is_component_specific("future")
+        for t in [ref, tab]:
+            _fit(t, ["target"], future=["f1", "f2"])
+        assert tab.is_component_specific("future") == is_component_specific
+        assert tab.has_stepwise_future_lags == multi_models
+        assert tab.extreme_lags("future") == ref.extreme_lags("future")
+        assert tab.fitted_component_lags("future") == ref.fitted_component_lags(
+            "future"
+        )
+        assert tab.feature_names == ref.feature_names
