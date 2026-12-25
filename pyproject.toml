@@ -61,7 +61,9 @@ Repository = "https://github.com/unit8co/darts"
 [project.optional-dependencies]
 # Main feature sets - pip installable with: pip install "darts[torch]"
 torch = [
-    "torch>=2.6.0",
+    # TODO: relax torch 2.16.0 cap once https://github.com/pytorch/pytorch/issues/210121 is fixed
+    "torch>=2.6.0,<2.16.0; sys_platform == 'darwin'",
+    "torch>=2.6.0; sys_platform != 'darwin'",
     "pytorch-lightning>=2.6.6",
     "tensorboardx>=2.1",
     "huggingface-hub>=0.35.3",
@@ -170,7 +172,11 @@ dev = [
     "testfixtures>=8.3.0",
     "ty>=0.0.17",
 ]
-torch-cpu = ["torch>=2.0.0"]
+# TODO: same macOS cap as the `torch` extra above (see the comment there), relax later on.
+torch-cpu = [
+    "torch>=2.0.0,<=2.15.0; sys_platform == 'darwin'",
+    "torch>=2.0.0; sys_platform != 'darwin'",
+]
 optional = [
     "mlflow>=3.0",
     "onnx>=1.0.0",
