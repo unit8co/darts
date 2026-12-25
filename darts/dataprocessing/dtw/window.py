@@ -230,13 +230,15 @@ class CRWindow(Window):
         self.add_range(elem[0], elem[1], elem[1] + 1)
 
     def column_length(self, column: int) -> int:
-        start, end = self.column_ranges[column]
+        start = self.column_ranges[column * 2 + 0]
+        end = self.column_ranges[column * 2 + 1]
         return gtz(end - start)
 
     def column_index(self, elem: tuple[int, int]) -> int:
         i, j = elem
 
-        start, end = self.column_ranges[i]
+        start = self.column_ranges[i * 2 + 0]
+        end = self.column_ranges[i * 2 + 1]
         if j < start or j >= end:
             return -1
         else:
@@ -244,7 +246,8 @@ class CRWindow(Window):
 
     def __contains__(self, elem: tuple[int, int]) -> bool:
         i, j = elem
-        start, end = self.column_ranges[i]
+        start = self.column_ranges[i * 2 + 0]
+        end = self.column_ranges[i * 2 + 1]
         return start <= j < end
 
     def __iter__(self):
