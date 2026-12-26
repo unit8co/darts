@@ -19,6 +19,7 @@ from darts.models.components.transformer import (
 )
 from darts.models.forecasting.transformer_model import (
     TransformerModel,
+    _PositionalEncoding,
     _TransformerModule,
 )
 
@@ -195,6 +196,16 @@ class TestTransformerModel:
                 **tfm_kwargs,
             )
             model4.fit(self.series, epochs=1)
+
+    def test_positional_encoding_buffer_broadcast(self):
+        """DDP copies a flattened view of the buffer back onto the buffer when syncing. Torch only allows this if the
+        buffer has the default strides."""
+        pe = _PositionalEncoding(d_model=16, max_len=12).pe
+        assert pe.shape == (12, 1, 16)
+
+        expected = pe.clone()
+        pe.copy_(pe.view(-1).view(pe.shape))
+        np.testing.assert_array_equal(pe.numpy(), expected.numpy())
 
 
 class TestTransformerModelInputValidation:

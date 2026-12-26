@@ -98,6 +98,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 - Fixed some typos and docstrings for data transformers. [#3330](https://github.com/unit8co/darts/pull/3330) by [GolemCode](https://github.com/GolemCode).
 - Fixed `RegressionEnsembleModel` failing when `regression_train_samples_reduction` was set to a float (quantile) and `forecasting_models` contained a mixture of probabilistic and deterministic models. [#3356](https://github.com/unit8co/darts/pull/3356) by [Parth Kale](https://github.com/parthkale275).
 - Fixed `ShapExplainer` failing for `SKLearnModel` with `likelihood="multiquantile"` or `"gaussian"`. SHAP values are now computed once per estimator and sliced per likelihood parameter. A clear `ValueError` is raised if the SHAP method cannot explain all likelihood parameters (e.g. `TreeExplainer` with CatBoost `"gaussian"`). [#3350](https://github.com/unit8co/darts/pull/3350) by [Parth Kale](https://github.com/parthkale275).
+- Fixed `TransformerModel` raising a `RuntimeError` in `fit()` when training on multiple devices with the `ddp` strategy. [#XXXX](https://github.com/unit8co/darts/pull/XXXX) by [Yuchen Xiong](https://github.com/Nours135).
 
 **Dependencies**
 
