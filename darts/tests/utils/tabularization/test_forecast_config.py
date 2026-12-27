@@ -421,6 +421,7 @@ class TestTabularizerStepwise:
             multi_models=True,
         )
         assert tab.has_stepwise_future_lags
+        # f1 needs min lag 2 (=ocs) at horizon 0 and max lag 5 (=ocl-1+ocs) at horizon 3
         # Pre-fit includes default_lags (10 + shift 2 = 12)
         assert tab.extreme_lags("future") == (2, 12)
 
@@ -428,6 +429,27 @@ class TestTabularizerStepwise:
         # Post-fit excludes unused default_lags: f1 -> 2 + 3 = 5, f2 -> 3
         assert tab.extreme_lags("future") == (2, 5)
         assert tab.fitted_component_stepwise == {"f1": True, "f2": False}
+
+    def test_last_step_strategy_shifts_shared_stepwise_lags2(self):
+        tab = Tabularizer(
+            lags=2,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=4,
+            output_chunk_shift=1,
+            multi_models=False,
+        )
+        assert isinstance(tab.strategy, LastStepOutputStrategy)
+        assert not tab.has_stepwise_future_lags
+        # lag 0 + shift 1 + (ocl - 1 = 3) = 4
+        assert tab.extreme_lags("future") == (4, 4)
+
+        _fit(tab, ["target"], future=["f1", "f2"])
+        assert not tab.is_component_specific("future")
+        # the features are extracted with the lags of the last output chunk step
+        assert tab.fitted_component_lags("future") == {"f1": (4,), "f2": (4,)}
+        assert tab.fitted_component_stepwise == {"f1": True, "f2": True}
+        assert tab.extreme_lags("future") == (4, 4)
 
     def test_last_step_strategy_shifts_shared_stepwise_lags(self):
         tab = Tabularizer(
@@ -515,6 +537,7 @@ class TestTabularizerStepwise:
             multi_models=False,
         )
         assert not tab.has_stepwise_future_lags
+        # Unfitted stays conservative and assumes at least one component is stepwise
         assert tab.is_component_specific("future")
         assert tab.extreme_lags("future") == (0, 3)
 

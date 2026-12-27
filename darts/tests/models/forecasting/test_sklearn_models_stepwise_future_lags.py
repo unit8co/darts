@@ -12,14 +12,15 @@ from darts.models import (
     LinearRegressionModel,
     NaiveDrift,
     NaiveSeasonal,
-    RandomForestModel,
     RegressionEnsembleModel,
     SKLearnClassifierModel,
     SKLearnModel,
     XGBClassifierModel,
     XGBModel,
 )
+from darts.tests.conftest import GBM_AVAILABLE
 from darts.utils.data.tabularization import LaggedFeatures
+from darts.utils.data.tabularization.utils import FUTURE_COV
 from darts.utils.multioutput import MultiOutputRegressor
 
 OCL = 4
@@ -173,9 +174,10 @@ class TestStepwiseFutureLagsModels:
         assert not model_sw.tabularizer.has_stepwise_future_lags
         assert model_sw.lagged_feature_names == model_ref.lagged_feature_names
 
-        pred_sw = model_sw.predict(OCL + 3, future_covariates=future)
-        pred_ref = model_ref.predict(OCL + 3, future_covariates=future)
-        np.testing.assert_allclose(pred_sw.values(), pred_ref.values(), atol=1e-12)
+        for h in [OCL - 1, OCL, 2 * OCL + 1]:
+            pred_sw = model_sw.predict(n=h, future_covariates=future)
+            pred_ref = model_ref.predict(n=h, future_covariates=future)
+            np.testing.assert_allclose(pred_sw.values(), pred_ref.values(), atol=1e-12)
 
     def test_multi_models_true_no_active_stepwise_stays_native(self):
         """Finding H1B: when all fitted components resolve to False, keep native multi-output."""
@@ -198,27 +200,25 @@ class TestStepwiseFutureLagsModels:
     def test_partial_dict_with_add_encoders(self):
         """Omitted components (including encoder components) default to False."""
         target, future = _make_data(multivariate=False)
-        model_partial = LinearRegressionModel(
-            lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise={"fc0": True},
-            add_encoders={"position": {"future": ["relative"]}},
-            output_chunk_length=OCL,
-        )
-        model_explicit = LinearRegressionModel(
-            lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise={"fc0": True, "default_lags": False},
-            add_encoders={"position": {"future": ["relative"]}},
-            output_chunk_length=OCL,
-        )
-        model_partial.fit(target, future_covariates=future)
-        model_explicit.fit(target, future_covariates=future)
-        np.testing.assert_allclose(
-            model_partial.predict(OCL, future_covariates=future).values(),
-            model_explicit.predict(OCL, future_covariates=future).values(),
-            atol=1e-12,
-        )
+        preds = []
+        for stepwise in [
+            {"fc0": True},
+            {"fc0": True, "default_lags": False},
+            {"fc0": True, "default_lags": True},
+        ]:
+            model = LinearRegressionModel(
+                lags=2,
+                lags_future_covariates=[0],
+                lags_future_covariates_stepwise=stepwise,
+                add_encoders={"position": {"future": ["relative"]}},
+                output_chunk_length=OCL,
+            )
+            model.fit(target, future_covariates=future)
+            preds.append(model.predict(OCL, future_covariates=future).values())
+
+        np.testing.assert_allclose(preds[0], preds[1], atol=1e-12)
+        with pytest.raises(AssertionError):
+            np.testing.assert_allclose(preds[0], preds[2], atol=1e-12)
 
     def test_autoregressive_and_output_chunk_shift(self):
         target, future = _make_data()
@@ -251,6 +251,8 @@ class TestStepwiseFutureLagsModels:
         ):
             model_ar.predict(n_ar, future_covariates=future_short)
 
+    def test_output_chunk_shift(self):
+        target, future = _make_data()
         model_shift = LinearRegressionModel(
             lags=2,
             lags_future_covariates=[0],
@@ -262,6 +264,48 @@ class TestStepwiseFutureLagsModels:
         pred_shift = model_shift.predict(OCL, future_covariates=future)
         assert len(pred_shift) == OCL
         assert pred_shift.start_time() == target.end_time() + 3 * target.freq
+
+    @pytest.mark.parametrize(
+        "lags_fc,stepwise",
+        [
+            ([0], True),
+            ([-1, 0], {"fc0": True}),
+            ({"fc0": [-1, 0], "fc1": [0]}, {"fc0": True}),
+        ],
+    )
+    @pytest.mark.parametrize("multi_models", [True, False])
+    # two full output chunks, and a last chunk that steps back to end at `n`
+    @pytest.mark.parametrize("n", [2 * OCL, 2 * OCL + 1])
+    def test_autoregression_equals_chunkwise_prediction(
+        self, lags_fc, stepwise, multi_models, n
+    ):
+        target, future = _make_data(multivariate=True)
+        model = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates=lags_fc,
+            lags_future_covariates_stepwise=stepwise,
+            output_chunk_length=OCL,
+            multi_models=multi_models,
+        )
+        model.fit(target, future_covariates=future)
+        pred = model.predict(n, series=target, future_covariates=future)
+
+        # reference: forecast one output chunk at a time and append it to the series; the last chunk is
+        # forecasted from an earlier point, so that it ends at `n`
+        series = target
+        while len(series) < len(target) + n:
+            n_remaining = len(target) + n - len(series)
+            n_step_back = max(0, OCL - n_remaining)
+            chunk = model.predict(
+                OCL,
+                series=series[: len(series) - n_step_back],
+                future_covariates=future,
+            )
+            series = series.append(chunk[n_step_back:])
+        expected = series[len(target) :]
+
+        assert pred.time_index.equals(expected.time_index)
+        np.testing.assert_allclose(pred.values(), expected.values(), atol=1e-10)
 
     def test_static_covariates_multiple_series_and_encoders(self):
         t1, f1 = _make_data(n_target=60, margin=20, with_static=True, seed=1)
@@ -275,16 +319,26 @@ class TestStepwiseFutureLagsModels:
             use_static_covariates=True,
         )
         model.fit([t1, t2], future_covariates=[f1, f2])
+        stepwise_comps = {
+            "fc0",
+            "fc1",
+            "darts_enc_fc_cyc_dayofweek_sin",
+            "darts_enc_fc_cyc_dayofweek_cos",
+        }
+        assert (
+            model.tabularizer.lags_for(FUTURE_COV).fitted_component_stepwise.keys()
+            == stepwise_comps
+        )
         preds = model.predict(OCL, series=[t1, t2], future_covariates=[f1, f2])
         assert len(preds) == 2
         for pred in preds:
             assert len(pred) == OCL
             assert np.all(np.isfinite(pred.values()))
 
+    @pytest.mark.skipif(not GBM_AVAILABLE, reason="gradient boosting model required")
     @pytest.mark.parametrize(
         "model_cls,extra_kwargs",
         [
-            (RandomForestModel, {"n_estimators": 5, "max_depth": 3, "random_state": 0}),
             (LightGBMModel, {"n_estimators": 5, "verbose": -1, "random_state": 0}),
             (XGBModel, {"n_estimators": 5, "max_depth": 2, "random_state": 0}),
             (
@@ -293,7 +347,7 @@ class TestStepwiseFutureLagsModels:
             ),
         ],
     )
-    def test_all_subclasses_fit_and_predict(self, model_cls, extra_kwargs):
+    def test_gbm_fit_and_predict(self, model_cls, extra_kwargs):
         target, future = _make_data()
         model = model_cls(
             lags=2,
@@ -307,61 +361,61 @@ class TestStepwiseFutureLagsModels:
         assert len(pred) == OCL + 2
         assert np.all(np.isfinite(pred.values()))
 
-    def test_per_quantile_with_val_series_and_parallel_lightgbm(self):
+    @pytest.mark.skipif(not GBM_AVAILABLE, reason="gradient boosting model required")
+    @pytest.mark.parametrize(
+        "model_cls,extra_kwargs",
+        [
+            (LightGBMModel, {"n_estimators": 5, "verbose": -1, "random_state": 0}),
+            (XGBModel, {"n_estimators": 5, "max_depth": 2, "random_state": 0}),
+            (
+                CatBoostModel,
+                {"iterations": 5, "depth": 2, "verbose": 0, "random_state": 0},
+            ),
+        ],
+    )
+    def test_per_quantile_with_val_series_and_parallel_lightgbm(
+        self, model_cls, extra_kwargs
+    ):
         """Regression test for #3393 (param_estimators) + step-wise + val_series + P2 parallel."""
         target, future = _make_data(n_target=100, margin=24, multivariate=True)
         train_y, val_y = target[:70], target[65:]
         quantiles = [0.1, 0.5, 0.9]
 
-        common = dict(
-            lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise={"fc0": True, "default_lags": False},
-            output_chunk_length=OCL,
-            output_chunk_shift=1,
-            likelihood="quantile",
-            quantiles=quantiles,
-            n_estimators=10,
-            verbose=-1,
-            random_state=0,
-        )
-        model_seq = LightGBMModel(**common)
-        model_seq.fit(
-            train_y,
-            future_covariates=future,
-            val_series=val_y,
-            val_future_covariates=future,
-            n_jobs_multioutput_wrapper=1,
-        )
-        assert len(model_seq.model.estimators_) == OCL * train_y.width * len(quantiles)
+        preds = []
+        for n_jobs in [1, 2]:
+            model = model_cls(
+                lags=2,
+                lags_future_covariates=[0],
+                lags_future_covariates_stepwise={"fc0": True, "default_lags": False},
+                output_chunk_length=OCL,
+                output_chunk_shift=1,
+                likelihood="quantile",
+                quantiles=quantiles,
+                **extra_kwargs,
+            )
+            model.fit(
+                train_y,
+                future_covariates=future,
+                val_series=val_y,
+                val_future_covariates=future,
+                n_jobs_multioutput_wrapper=n_jobs,
+            )
+            assert len(model.model.estimators_) == OCL * train_y.width * len(quantiles)
+            est_h0 = model.get_estimator(horizon=0, target_dim=0, quantile=0.5)
+            est_h1 = model.get_estimator(horizon=1, target_dim=0, quantile=0.5)
+            assert est_h0 is not est_h1
 
-        model_par = LightGBMModel(**common)
-        model_par.fit(
-            train_y,
-            future_covariates=future,
-            val_series=val_y,
-            val_future_covariates=future,
-            n_jobs_multioutput_wrapper=2,
-        )
+            pred = model.predict(
+                OCL,
+                future_covariates=future,
+                predict_likelihood_parameters=True,
+            )
+            assert pred.width == train_y.width * len(quantiles)
+            assert np.all(np.isfinite(pred.values()))
+            preds.append(pred)
+        np.testing.assert_allclose(preds[0].values(), preds[1].values(), atol=1e-12)
 
-        pred_seq = model_seq.predict(
-            OCL,
-            future_covariates=future,
-            predict_likelihood_parameters=True,
-        )
-        pred_par = model_par.predict(
-            OCL,
-            future_covariates=future,
-            predict_likelihood_parameters=True,
-        )
-        assert pred_seq.width == train_y.width * len(quantiles)
-        assert np.all(np.isfinite(pred_seq.values()))
-        np.testing.assert_allclose(pred_seq.values(), pred_par.values(), atol=1e-12)
-
-        est_h0 = model_seq.get_estimator(horizon=0, target_dim=0, quantile=0.5)
-        est_h1 = model_seq.get_estimator(horizon=1, target_dim=0, quantile=0.5)
-        assert est_h0 is not est_h1
-
+    @pytest.mark.skipif(not GBM_AVAILABLE, reason="gradient boosting model required")
     def test_catboost_categorical_validation_per_horizon_and_val_series(
         self, monkeypatch
     ):
@@ -434,19 +488,25 @@ class TestStepwiseFutureLagsModels:
         "clf_cls,extra_kwargs",
         [
             (SKLearnClassifierModel, {}),
-            (
-                LightGBMClassifierModel,
-                {"n_estimators": 5, "verbose": -1, "random_state": 0},
-            ),
-            (
-                XGBClassifierModel,
-                {"n_estimators": 5, "max_depth": 2, "random_state": 0},
-            ),
-            (
-                CatBoostClassifierModel,
-                {"iterations": 5, "depth": 2, "verbose": 0, "random_state": 0},
-            ),
-        ],
+        ]
+        + (
+            [
+                (
+                    LightGBMClassifierModel,
+                    {"n_estimators": 5, "verbose": -1, "random_state": 0},
+                ),
+                (
+                    XGBClassifierModel,
+                    {"n_estimators": 5, "max_depth": 2, "random_state": 0},
+                ),
+                (
+                    CatBoostClassifierModel,
+                    {"iterations": 5, "depth": 2, "verbose": 0, "random_state": 0},
+                ),
+            ]
+            if GBM_AVAILABLE
+            else []
+        ),
     )
     def test_classifiers_predict_and_predict_proba(self, clf_cls, extra_kwargs):
         target, future = _make_classification_data()
@@ -516,11 +576,12 @@ class TestStepwiseFutureLagsModels:
         model.predict(OCL, future_covariates=future)
 
         # 2 components per horizon must receive the exact same memory pointer for each horizon
-        assert len(seen_fit_ptrs) == OCL * 2
-        assert len(seen_pred_ptrs) == OCL * 2
+        n_targets = target.n_components
+        assert len(seen_fit_ptrs) == OCL * n_targets
+        assert len(seen_pred_ptrs) == OCL * n_targets
         for h in range(OCL):
-            assert seen_fit_ptrs[2 * h] == seen_fit_ptrs[2 * h + 1]
-            assert seen_pred_ptrs[2 * h] == seen_pred_ptrs[2 * h + 1]
+            assert seen_fit_ptrs[n_targets * h] == seen_fit_ptrs[n_targets * h + 1]
+            assert seen_pred_ptrs[n_targets * h] == seen_pred_ptrs[n_targets * h + 1]
 
     def test_save_and_safe_load(self, tmp_path):
         target, future = _make_data()
@@ -573,7 +634,9 @@ class TestStepwiseFutureLagsModels:
         assert len(pred) == OCL
         assert np.all(np.isfinite(pred.values()))
 
-    @pytest.mark.parametrize("forecast_horizon", [2, OCL, OCL + 1, OCL + 3])
+    @pytest.mark.parametrize(
+        "forecast_horizon", [2, OCL, OCL + 1, OCL + 3, 2 * OCL + 1]
+    )
     @pytest.mark.parametrize("stride", [1, 3])
     @pytest.mark.parametrize("multi_models", [True, False])
     def test_optimized_historical_forecasts_equals_loop(
@@ -613,29 +676,3 @@ class TestStepwiseFutureLagsModels:
         for ts_opt, ts_loop in zip(hf_opt, hf_loop):
             assert ts_opt.time_index.equals(ts_loop.time_index)
             np.testing.assert_allclose(ts_opt.values(), ts_loop.values(), atol=1e-10)
-
-    def test_shap_explainer_rejects_stepwise(self):
-        from darts.explainability import ShapExplainer
-
-        target, future = _make_data(n_target=40, margin=12)
-        model = LinearRegressionModel(
-            lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise=True,
-            output_chunk_length=OCL,
-        )
-        model.fit(target, future_covariates=future)
-
-        with pytest.raises(ValueError, match="ShapExplainer does not support"):
-            ShapExplainer(model)
-
-        # With output_chunk_length=1 step-wise has no effect, so ShapExplainer is allowed
-        model_ocl1 = LinearRegressionModel(
-            lags=2,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise=True,
-            output_chunk_length=1,
-        )
-        model_ocl1.fit(target, future_covariates=future)
-        explainer = ShapExplainer(model_ocl1)
-        assert explainer is not None

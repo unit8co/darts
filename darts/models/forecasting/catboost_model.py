@@ -54,6 +54,27 @@ def _to_catboost_df(arr: np.ndarray, cat_dtypes: dict[int, type]) -> pd.DataFram
     return pd.DataFrame(arr).astype(cat_dtypes)
 
 
+class _EvalSetPoolMixin:
+    """Builds the validation `Pool` objects inside `fit()`.
+
+    `Pool` objects cannot be pickled, but the validation sets are passed to the estimators of the multi-output
+    wrapper, which may run in parallel worker processes. The validation sets are therefore passed as picklable
+    dictionaries of `Pool` keyword arguments and only converted to `Pool` objects where the model is fitted.
+    """
+
+    # `verbose` is explicit: the multi-output wrapper only forwards it if the signature of `fit()` declares it
+    def fit(self, X, y=None, *args, eval_set=None, verbose=None, **kwargs):
+        if isinstance(eval_set, list):
+            eval_set = [
+                spec if isinstance(spec, Pool) else Pool(**spec) for spec in eval_set
+            ]
+        return super().fit(X, y, *args, eval_set=eval_set, verbose=verbose, **kwargs)
+
+
+class _CatBoostRegressorWrapper(_EvalSetPoolMixin, CatBoostRegressor):
+    pass
+
+
 class CatBoostModel(SKLearnModelWithCategoricalFeatures):
     def __init__(
         self,
@@ -269,7 +290,7 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
 
     @staticmethod
     def _create_model(**kwargs):
-        return CatBoostRegressor(**kwargs)
+        return _CatBoostRegressorWrapper(**kwargs)
 
     def _estimator_for_quantile(self, quantile: float):
         """Return a fresh ``CatBoostRegressor`` configured for *quantile*."""
@@ -427,17 +448,16 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         val_sets = kwargs[val_set_name]
         # CatBoost requires eval set Pool with sample weights -> remove from kwargs
         val_weights = kwargs.pop(val_weight_name)
-        val_pools = []
-        for i, val_set in enumerate(val_sets):
-            val_pools.append(
-                Pool(
-                    data=val_set[0],
-                    label=val_set[1],
-                    weight=val_weights[i] if val_weights is not None else None,
-                    cat_features=self._categorical_indices,
-                )
-            )
-        kwargs[val_set_name] = val_pools
+        # `Pool` keyword arguments instead of `Pool` objects: the `Pool` is created when fitting the model
+        kwargs[val_set_name] = [
+            {
+                "data": val_set[0],
+                "label": val_set[1],
+                "weight": val_weights[i] if val_weights is not None else None,
+                "cat_features": self._categorical_indices,
+            }
+            for i, val_set in enumerate(val_sets)
+        ]
         return kwargs
 
     @property
@@ -479,7 +499,7 @@ class CatBoostModel(SKLearnModelWithCategoricalFeatures):
         return samples, labels
 
 
-class _CatBoostClassifierWrapper(CatBoostClassifier):
+class _CatBoostClassifierWrapper(_EvalSetPoolMixin, CatBoostClassifier):
     # Binary classification predictions need reshaping from (n,) to (n, 1)
     # to match the multi-class output shape for multivariate targets.
     # sklearn's multi-output wrapper clones the estimator, so the override

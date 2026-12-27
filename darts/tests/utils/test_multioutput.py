@@ -2,12 +2,18 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from joblib import parallel_backend
 from sklearn.base import BaseEstimator
 from sklearn.linear_model import LinearRegression
 
 from darts.utils.data.tabularization import LaggedFeatures
 from darts.utils.data.tabularization.data import _StepwiseColumns
-from darts.utils.multioutput import MultiOutputRegressor, _horizon_groups
+from darts.utils.multioutput import (
+    MultiOutputRegressor,
+    _horizon_groups,
+    _run_per_horizon,
+    _split_contiguous,
+)
 
 
 class TestMultiOutputParameterSpecific:
@@ -109,7 +115,8 @@ class TestMultiOutputLaggedFeatures:
         )
         return LaggedFeatures(base, stepwise)
 
-    @pytest.mark.parametrize("n_jobs", [1, 2])
+    # with 3 jobs, a chunk contains the outputs of both horizons
+    @pytest.mark.parametrize("n_jobs", [1, 2, 3])
     @pytest.mark.parametrize("n_params", [1, 2])
     def test_estimators_use_features_of_their_horizon(self, n_jobs, n_params):
         n_horizons, n_targets = 2, 2
@@ -158,12 +165,8 @@ class TestMultiOutputLaggedFeatures:
         )
 
     def test_horizon_groups(self):
-        # without step-wise features, each output is its own group
-        assert _horizon_groups(3, 1) == [
-            (0, range(0, 1)),
-            (0, range(1, 2)),
-            (0, range(2, 3)),
-        ]
+        # without step-wise features, all outputs form a single group
+        assert _horizon_groups(3, 1) == [(0, range(0, 3))]
         # with step-wise features, the outputs are grouped by horizon
         assert _horizon_groups(6, 3) == [
             (0, range(0, 2)),
@@ -172,3 +175,44 @@ class TestMultiOutputLaggedFeatures:
         ]
         with pytest.raises(ValueError, match="must be divisible"):
             _horizon_groups(5, 2)
+
+    def test_split_contiguous(self):
+        items = list(range(8))
+        assert _split_contiguous(items, 1) == [items]
+        assert _split_contiguous(items, 3) == [[0, 1, 2], [3, 4, 5], [6, 7]]
+        assert _split_contiguous(items, 8) == [[i] for i in items]
+
+    @pytest.mark.parametrize(
+        "stepwise,n_jobs,n_horizon_calls",
+        [
+            # without step-wise features, each output gets the (zero-copy) base features
+            (False, 1, 8),
+            (False, 3, 8),
+            # with step-wise features, each chunk materializes the features of each of its horizons once:
+            # one chunk with both horizons -> 2; chunks [0, 0, 0], [0, 1, 1], [1, 1] -> 4
+            (True, 1, 2),
+            (True, 3, 4),
+        ],
+    )
+    def test_run_per_horizon(self, monkeypatch, stepwise, n_jobs, n_horizon_calls):
+        X = self._stepwise_features(n_horizons=2)
+        if not stepwise:
+            X = LaggedFeatures(X.base)
+        calls = []
+        horizon = LaggedFeatures.horizon
+
+        def counting_horizon(self, h):
+            calls.append(h)
+            return horizon(self, h)
+
+        monkeypatch.setattr(LaggedFeatures, "horizon", counting_horizon)
+        items = list(range(8))
+        # threads, so that the calls are counted
+        with parallel_backend("threading"):
+            results = _run_per_horizon(
+                lambda X_h, i: (i, X_h[0, 1]), X, items, n_jobs=n_jobs
+            )
+        assert len(calls) == n_horizon_calls
+        # results are in the order of the outputs, each computed on the features of its horizon
+        n_per_horizon = len(items) // X.n_horizons
+        assert results == [(i, X.horizon(i // n_per_horizon)[0, 1]) for i in items]

@@ -5,6 +5,7 @@ Multi-Output Models for SKLearnModel
 
 import inspect
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -37,12 +38,9 @@ def _horizon_groups(n_outputs: int, n_horizons: int) -> list[tuple[int, range]]:
     """Groups the outputs (estimators) by the forecast horizon of their features.
 
     The outputs are ordered by target (horizon first, then target component), then by parameter, as with the
-    :class:`~darts.utils.data.tabularization.output_chunk.DirectOutputStrategy`. If the features do not depend on the
-    horizon (``n_horizons=1``), each output forms its own group to fit / predict all estimators in parallel.
-    Otherwise, the outputs are grouped per horizon so that the features of each horizon are materialized only once.
+    :class:`~darts.utils.data.tabularization.output_chunk.DirectOutputStrategy`. Without horizon-dependent features
+    (``n_horizons=1``), all outputs form a single group.
     """
-    if n_horizons == 1:
-        return [(0, range(i, i + 1)) for i in range(n_outputs)]
     if n_outputs % n_horizons != 0:
         raise_log(
             ValueError(
@@ -54,41 +52,84 @@ def _horizon_groups(n_outputs: int, n_horizons: int) -> list[tuple[int, range]]:
     return [(h, range(h * group_size, (h + 1) * group_size)) for h in range(n_horizons)]
 
 
-def _fit_group(
+def _split_contiguous(items: list[Any], n_chunks: int) -> list[list[Any]]:
+    """Splits the items into `n_chunks` contiguous chunks whose sizes differ by at most one."""
+    size, n_larger = divmod(len(items), n_chunks)
+    chunks, start = [], 0
+    for i in range(n_chunks):
+        end = start + size + (i < n_larger)
+        chunks.append(items[start:end])
+        start = end
+    return chunks
+
+
+def _run_chunk(
+    fn: Callable[[Any, Any], Any], X: LaggedFeatures, chunk: list[tuple[int, Any]]
+) -> list[Any]:
+    """Runs `fn(X.horizon(h), item)` for each `(h, item)` of the chunk, materializing the features of each
+    (consecutive) horizon only once."""
+    results, X_h, h_prev = [], None, None
+    for h, item in chunk:
+        if h != h_prev:
+            X_h, h_prev = X.horizon(h), h
+        results.append(fn(X_h, item))
+    return results
+
+
+def _run_per_horizon(
+    fn: Callable[[Any, Any], Any],
     X: LaggedFeatures,
-    horizon: int,
-    tasks: list[tuple[Any, np.ndarray, np.ndarray | None, dict[str, Any]]],
+    items: list[Any],
+    n_jobs: int | None,
 ) -> list[Any]:
-    """Fits the estimators of one horizon group on the features of `horizon`."""
-    X_h = X.horizon(horizon)
-    return [
-        _fit_estimator(estimator, X_h, y, sample_weight=sample_weight, **fit_params)
-        for estimator, y, sample_weight, fit_params in tasks
-    ]
+    """Runs `fn(X.horizon(h), items[i])` for each output `i` and the horizon `h` of its features, and returns the
+    results in the order of the outputs.
+
+    The outputs run in stages, one after another. The outputs of a stage are independent, and are split into
+    contiguous chunks (ordered by horizon) that run in parallel, where each chunk materializes the features of a
+    horizon only once. Without horizon-dependent features, the features are not copied, and each output forms its
+    own chunk. Otherwise, there is one chunk per job, so that at most `n_horizons + n_jobs - 1` horizons are
+    materialized.
+    """
+    # all estimators of the direct multi-output strategy are independent: a single stage. (Estimators that depend
+    # on the outputs of earlier horizons would run one stage per horizon.)
+    stages = [_horizon_groups(len(items), X.n_horizons)]
+
+    n_jobs_effective = effective_n_jobs(n_jobs)
+    results = []
+    for stage in stages:
+        stage_items = [(h, items[i]) for h, outputs in stage for i in outputs]
+        n_chunks = (
+            len(stage_items)
+            if X.n_horizons == 1
+            else min(len(stage_items), n_jobs_effective)
+        )
+        chunks = _split_contiguous(stage_items, n_chunks)
+        if n_jobs_effective == 1:
+            # avoid the overhead of `Parallel`
+            chunk_results = [_run_chunk(fn, X, chunk) for chunk in chunks]
+        else:
+            chunk_results = Parallel(n_jobs=n_jobs)(
+                delayed(_run_chunk)(fn, X, chunk) for chunk in chunks
+            )
+        results.extend(result for chunk in chunk_results for result in chunk)
+    return results
 
 
-def _predict_group(
-    X: LaggedFeatures,
-    horizon: int,
-    estimators: list[Any],
-    method: str,
-    kwargs: dict[str, Any],
-) -> list[Any]:
-    """Runs `method` of the estimators of one horizon group on the features of `horizon`."""
-    X_h = X.horizon(horizon)
-    return [getattr(estimator, method)(X_h, **kwargs) for estimator in estimators]
+def _fit_one(
+    X: np.ndarray,
+    task: tuple[Any, np.ndarray, np.ndarray | None, dict[str, Any]],
+) -> Any:
+    """Fits the estimator of one output on the features `X`."""
+    estimator, y, sample_weight, fit_params = task
+    return _fit_estimator(estimator, X, y, sample_weight=sample_weight, **fit_params)
 
 
-def _run_groups(
-    fn: Callable[..., list[Any]], groups: list[tuple], n_jobs: int | None
-) -> list[Any]:
-    """Runs `fn` on each group (sequentially if there is only one job, to avoid the overhead of `Parallel`), and
-    returns the flattened results."""
-    if effective_n_jobs(n_jobs) == 1:
-        results = [fn(*group) for group in groups]
-    else:
-        results = Parallel(n_jobs=n_jobs)(delayed(fn)(*group) for group in groups)
-    return [result for group_results in results for result in group_results]
+def _predict_one(
+    X: np.ndarray, estimator: Any, method: str, kwargs: dict[str, Any]
+) -> Any:
+    """Runs `method` of the estimator of one output on the features `X`."""
+    return getattr(estimator, method)(X, **kwargs)
 
 
 class MultiOutputMixin:
@@ -248,13 +289,8 @@ class MultiOutputMixin:
                 {**fit_params_i, **fit_params_validated},
             )
 
-        self.estimators_ = _run_groups(
-            _fit_group,
-            [
-                (X, horizon, [_fit_task(i) for i in outputs])
-                for horizon, outputs in _horizon_groups(n_outputs, X.n_horizons)
-            ],
-            self.n_jobs,
+        self.estimators_ = _run_per_horizon(
+            _fit_one, X, [_fit_task(i) for i in range(n_outputs)], self.n_jobs
         )
 
         if hasattr(self.estimators_[0], "n_features_in_"):
@@ -267,14 +303,10 @@ class MultiOutputMixin:
     def _predict_estimators(self, X, method: str, **kwargs) -> list[Any]:
         """Runs `method` of all estimators, each on the features of their horizon."""
         X = _as_lagged_features(X)
-        return _run_groups(
-            _predict_group,
-            [
-                (X, horizon, [self.estimators_[i] for i in outputs], method, kwargs)
-                for horizon, outputs in _horizon_groups(
-                    len(self.estimators_), X.n_horizons
-                )
-            ],
+        return _run_per_horizon(
+            partial(_predict_one, method=method, kwargs=kwargs),
+            X,
+            self.estimators_,
             self.n_jobs,
         )
 

@@ -32,6 +32,8 @@ class SKLearnShapAdapter(ShapAdapter):
         # Gradient boosting models
         "LGBMRegressor": SHAPMethod.TREE,
         "CatBoostRegressor": SHAPMethod.TREE,
+        # `CatBoostModel` wraps `CatBoostRegressor` to build the validation `Pool` when fitting
+        "_CatBoostRegressorWrapper": SHAPMethod.TREE,
         "XGBRegressor": SHAPMethod.TREE,
         "GradientBoostingRegressor": SHAPMethod.TREE,
         "HistGradientBoostingRegressor": SHAPMethod.TREE,

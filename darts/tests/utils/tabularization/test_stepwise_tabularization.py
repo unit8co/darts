@@ -13,8 +13,9 @@ from darts.utils.data.tabularization.data import _StepwiseColumns
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
     _get_lagged_indices,
+    _StepwiseIndices,
 )
-from darts.utils.data.tabularization.utils import FUTURE_COV
+from darts.utils.data.tabularization.utils import FUTURE_COV, PAST_COV, TARGET
 
 
 def _make_series(
@@ -331,10 +332,15 @@ class TestStepwiseTabularization:
         with pytest.raises(ValueError, match="same frequency"):
             tab.create_lagged_data(target, future_covariates=future_hourly)
 
-        # Future covariates too short to cover max_lag(0) + ocl - 1 = 3 -> needs min_len = 4
-        short_future = future[:3]
+        # Future covariates too short to cover 1 lag per horizon (=4) and after the end of first target input chunk (=2)
         with pytest.raises(ValueError, match="future_covariates"):
-            tab.create_lagged_data(target, future_covariates=short_future)
+            tab.create_lagged_data(target, future_covariates=future[2:5])
+
+        # long enough works
+        res1 = tab.create_lagged_data(target, future_covariates=future[:6])
+        res2 = tab.create_lagged_data(target, future_covariates=future[2:6])
+        for h in range(tab.output_chunk_length):
+            np.testing.assert_array_equal(res1.get_features(h), res2.get_features(h))
 
     def test_empty_feature_times_reported_as_non_overlapping(self):
         target, _, future = _make_series(length=20)
@@ -383,6 +389,8 @@ class TestStepwiseTabularization:
         ).fit(target, future_covariates=future)
         data = tab.create_lagged_data(target, future_covariates=future)
 
+        assert data.get_features(0) is not data.get_features(1)
+        assert data.get_features(1) is not data.get_features(2)
         for bad in (-1, 3, True, 1.5):
             with pytest.raises(ValueError, match="`horizon` must be"):
                 data.get_features(bad)
@@ -407,10 +415,27 @@ class TestStepwiseTabularization:
             output_chunk_length=3,
         ).fit(target, future_covariates=future)
 
+        def assert_eq(obj, exp):
+            if isinstance(obj, np.ndarray):
+                np.testing.assert_array_equal(obj, exp)
+            elif isinstance(obj, list):
+                for idx in range(len(obj)):
+                    np.testing.assert_array_equal(obj[idx], exp[idx])
+            elif obj is None:
+                assert exp is None
+
         indices = _get_lagged_indices(tab)
-        assert indices.extract[0] is not None and indices.extract[1] is None
+        expected = [
+            np.array([-2, -1]),
+            None,
+            [np.array([-1, 2]), np.array([0]), np.array([1, 3])],
+        ]
+        for idx in range(len(indices.extract)):
+            assert_eq(indices.extract[idx], expected[idx])
+
         # future features in order: f0_-1 | f1_0 | f2_1 | f0_2 | f2_3
         stepwise = indices.stepwise
+        assert isinstance(stepwise, _StepwiseIndices)
         np.testing.assert_array_equal(stepwise.components, [0, 2])
         np.testing.assert_array_equal(stepwise.cols, [0, 2, 3, 4])
         np.testing.assert_array_equal(stepwise.column_components, [0, 1, 0, 1])
@@ -425,53 +450,90 @@ class TestStepwiseTabularization:
         ).fit(target, future_covariates=future)
         assert _get_lagged_indices(tab_plain).stepwise is None
 
-    def test_autoregression_matches_inference_tabularization(self):
-        target, past, future = _make_series(length=25, with_static=True)
-        ocl = 4
+    @pytest.mark.parametrize(
+        "lags_fc,stepwise",
+        [
+            # component-specific lags
+            ({"f0": [-1, 0], "f1": [0]}, {"f0": True}),
+            # shared lags, step-wise for all components
+            ([-1, 0], True),
+            # shared lags, step-wise for some components (component-specific with `multi_models=False`)
+            ([-1, 0], {"f0": True}),
+        ],
+    )
+    @pytest.mark.parametrize("multi_models", [True, False])
+    # one prediction step, two full steps, and a last step that steps back to end at `n`
+    @pytest.mark.parametrize("n", [4, 8, 9])
+    def test_autoregression_matches_inference_tabularization(
+        self, lags_fc, stepwise, multi_models, n
+    ):
+        """At each step `t_pred` of the auto-regressive prediction loop of `SKLearnModel.predict()`, the features
+        equal the last features of the inference tabularization of the target extended by `t_pred` steps (with the
+        true target values instead of predictions).
+
+        With `multi_models=False`, the single estimator predicts the last output chunk step, so the target is extended
+        only by `t_pred - (ocl - 1)` steps.
+        """
+        target, past, future = _make_series(length=40, with_static=True)
+        ocl, n_known = 4, 15
         tab = Tabularizer(
             lags=2,
             lags_past_covariates=[-1],
-            lags_future_covariates={"f0": [-1, 0], "f1": [0]},
-            lags_future_covariates_stepwise={"f0": True},
+            lags_future_covariates=lags_fc,
+            lags_future_covariates_stepwise=stepwise,
             output_chunk_length=ocl,
+            multi_models=multi_models,
             use_static_covariates=True,
-        ).fit(target[:15], past_covariates=past, future_covariates=future)
+        ).fit(target, past_covariates=past, future_covariates=future)
+        # with `multi_models=False`, the step-wise offset is part of the (single horizon) base features
+        assert tab.has_stepwise_future_lags == multi_models
 
-        # Inference tabularization for forecasting right after target[:15]
-        inf_data = tab.create_lagged_data(
-            target[:15],
-            past_covariates=past,
-            future_covariates=future,
-            is_training=False,
-        )
-        # Autoregression input matrices for t_pred = 0 right after target[:15]
-        tgt_slice = target[:15].values(copy=False)[-2:, :]
-        past_slice = past.slice(target[:15].end_time(), target[:15].end_time()).values(
-            copy=False
-        )
-        min_fc, max_fc = tab.extreme_lags(FUTURE_COV)
-        fc_start = target[:15].end_time() + (min_fc + 1) * target.freq
-        fc_end = target[:15].end_time() + (max_fc + 1) * target.freq
-        fc_slice = future.slice(fc_start, fc_end).values(copy=False)
+        # inputs as built by `SKLearnModel.predict()`
+        shift, step = tab.strategy.feature_lag_offset, tab.strategy.pred_dim
+        target_values = target.values(copy=False)
+        min_target_lag, _ = tab.extreme_lags(TARGET)
+        end_time = target[:n_known].end_time()
+        covariate_matrices = {}
+        for cov_type, cov in [(PAST_COV, past), (FUTURE_COV, future)]:
+            min_lag, max_lag = tab.extreme_lags(cov_type)
+            n_steps = max_lag - min_lag + 1 + max(0, n - ocl) + shift
+            start = end_time + (min_lag + 1 - shift) * target.freq
+            end = start + (n_steps - 1) * target.freq
+            covariate_matrices[cov_type] = cov.slice(start, end).values(copy=False)[
+                None
+            ]
 
-        ar_X = _create_lagged_data_autoregression(
-            series=[target[:15]],
-            t_pred=0,
-            last_step_shift=0,
-            series_matrix=tgt_slice[None, :, :],
-            covariate_matrices={
-                "past": past_slice[None, :, :],
-                FUTURE_COV: fc_slice[None, :, :],
-            },
-            tabularizer=tab,
-            num_samples=1,
-        )
-        assert isinstance(ar_X, LaggedFeatures)
-        assert ar_X.has_stepwise
-        for h in range(ocl):
-            np.testing.assert_array_equal(
-                ar_X.horizon(h), inf_data.get_features(h)[-1:, :, 0]
+        last_step_shift = 0
+        for i, t_pred in enumerate(range(0, n, step)):
+            if 0 < n - t_pred < step and t_pred > 0:
+                last_step_shift = t_pred - (n - step)
+                t_pred = n - step
+            # the known target, extended with the (full) output chunks of the previous steps
+            series_matrix = target_values[
+                n_known + min_target_lag - shift : n_known + i * step
+            ]
+            ar_X = _create_lagged_data_autoregression(
+                series=[target[:n_known]],
+                t_pred=t_pred,
+                last_step_shift=last_step_shift,
+                series_matrix=series_matrix[None],
+                covariate_matrices=covariate_matrices,
+                tabularizer=tab,
+                num_samples=1,
             )
+            inf_data = tab.create_lagged_data(
+                target[: n_known + t_pred - shift],
+                past_covariates=past,
+                future_covariates=future,
+                is_training=False,
+            )
+            assert isinstance(ar_X, LaggedFeatures)
+            assert ar_X.has_stepwise == multi_models
+            assert ar_X.n_horizons == (ocl if multi_models else 1)
+            for h in range(ar_X.n_horizons):
+                np.testing.assert_array_equal(
+                    ar_X.horizon(h), inf_data.get_features(h)[-1:, :, 0]
+                )
 
 
 class TestLaggedFeatures:
@@ -565,6 +627,7 @@ class TestLaggedFeatures:
         # non-step-wise: formatted once immediately
         plain = LaggedFeatures(features.base).formatted(format_fn)
         assert n_calls == 2
+
         np.testing.assert_array_equal(plain.horizon(0), features.base * 2.0)
         assert plain.horizon(1) is plain.horizon(0)
         assert n_calls == 2

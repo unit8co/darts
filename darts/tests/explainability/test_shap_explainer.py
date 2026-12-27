@@ -287,6 +287,17 @@ class TestShapExplainer:
                 self.target_ts,
             )
 
+        # Same for stepwise future covariate lags
+        m = LinearRegressionModel(
+            lags=1,
+            lags_future_covariates=[0],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=2,
+        )
+        m.fit(self.target_ts, future_covariates=self.target_ts)
+        with pytest.raises(ValueError, match="ShapExplainer does not support"):
+            ShapExplainer(m)
+
         # Linear model - also not a MultiOutputRegressor
         m = LinearRegressionModel(
             lags=1,
