@@ -170,7 +170,8 @@ class SKLearnModel(GlobalForecastingModel):
             the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
             derived attributes such as feature importances) show the lags read by the estimator of the first
             predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
-            step ``h``. Default: ``False``.
+            step ``h``. The `future_covariates` must extend up to ``output_chunk_length - 1`` steps further into
+            the future than with ``False``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -1490,7 +1491,8 @@ class SKLearnModelWithCategoricalFeatures(SKLearnModel, ABC):
             the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
             derived attributes such as feature importances) show the lags read by the estimator of the first
             predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
-            step ``h``. Default: ``False``.
+            step ``h``. The `future_covariates` must extend up to ``output_chunk_length - 1`` steps further into
+            the future than with ``False``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -1817,7 +1819,8 @@ class RegressionModel(SKLearnModel):
             the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
             derived attributes such as feature importances) show the lags read by the estimator of the first
             predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
-            step ``h``. Default: ``False``.
+            step ``h``. The `future_covariates` must extend up to ``output_chunk_length - 1`` steps further into
+            the future than with ``False``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
@@ -2088,7 +2091,8 @@ class SKLearnClassifierModel(_ClassifierMixin, SKLearnModel):
             the output chunk, so step-wise lags are shifted by ``output_chunk_length - 1``. The feature names (and
             derived attributes such as feature importances) show the lags read by the estimator of the first
             predicted step: with ``multi_models=True``, lag ``k`` corresponds to ``k + h`` for the estimator of
-            step ``h``. Default: ``False``.
+            step ``h``. The `future_covariates` must extend up to ``output_chunk_length - 1`` steps further into
+            the future than with ``False``. Default: ``False``.
         output_chunk_length
             Number of time steps predicted at once (per chunk) by the internal model. It is not the same as forecast
             horizon `n` used in `predict()`, which is the desired number of prediction points generated using a
