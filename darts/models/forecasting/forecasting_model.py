@@ -48,6 +48,7 @@ from darts.utils import _build_tqdm_iterator, _parallel_apply, _with_sanity_chec
 from darts.utils.historical_forecasts.utils import (
     _apply_data_transformers,
     _apply_inverse_data_transformers,
+    _bind_component_lags,
     _convert_data_transformers,
     _extend_series_for_overlap_end,
     _get_historical_forecasts_setup,
@@ -1114,8 +1115,8 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                     is_fitted = is_fitted or apply_retrain
                 steps.append((inputs, pred_time, apply_retrain))
 
-        # fitting can change the lags of some models, use the same value for all steps
-        max_future_cov_lag = model.extreme_lags[5]
+        # a custom `retrain` function is not needed anymore, and might not be picklable
+        retrain = bool(retrain)
 
         def _forecast_steps(
             steps: Iterable[tuple],
@@ -1137,6 +1138,11 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 pred_series_, train_series_ = _get_pred_train_series(
                     series_, pred_time, train_length_, val_length_
                 )
+
+                if apply_retrain:
+                    # get a new instance of the model
+                    model = model.untrained_model()
+                max_future_cov_lag = model.extreme_lags[5]
 
                 # apply data transformers; only fit transformers if it is a retraining iteration (`apply_retrain=True`)
                 # when `retrain=False`, transformers were already applied to all the series at the beginning
@@ -1161,6 +1167,28 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                     past_covariates_tf = past_covariates_
                     future_covariates_tf = future_covariates_
                 sample_weight_tf = sample_weight_
+
+                if apply_retrain:
+                    # some declared lags might not be used by any component of the transformed series
+                    _bind_component_lags(model, train_series_tf, future_covariates_tf)
+                    if data_transformers and (
+                        model.extreme_lags[5] != max_future_cov_lag
+                    ):
+                        # fit the transformers again, only up to the last future step that the model uses
+                        (
+                            train_series_tf,
+                            pred_series_tf,
+                            past_covariates_tf,
+                            future_covariates_tf,
+                        ) = _apply_data_transformers(
+                            series=train_series_,
+                            pred_series=pred_series_,
+                            past_covariates=past_covariates_,
+                            future_covariates=future_covariates_,
+                            data_transformers=data_transformers,
+                            max_future_cov_lag=model.extreme_lags[5],
+                            fit_transformers=True,
+                        )
 
                 # get current validation input from transformed series;
                 if apply_retrain and val_length_:
@@ -1202,8 +1230,6 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                         sample_weight_tf = get_single_series(sample_weight_tf)
 
                 if apply_retrain:
-                    # fit a new instance of the model
-                    model = model.untrained_model()
                     model._fit_wrapper(
                         series=train_series_tf,
                         past_covariates=past_covariates_tf,
@@ -1274,7 +1300,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         if blocks:
             untrained_model = model.untrained_model()
             iterator = _build_tqdm_iterator(
-                [
+                (
                     (
                         block,
                         untrained_model,
@@ -1283,7 +1309,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                         show_warnings and block_idx == 0,
                     )
                     for block_idx, block in enumerate(blocks)
-                ],
+                ),
                 verbose,
                 total=len(blocks),
                 desc="historical forecasts",

@@ -35,7 +35,7 @@ class TestHistoricalForecastsUtils:
             [True, False],
             [True, False],
             [{}, {"some_fit_param": 0}],
-            [{}, {"some_predict_param": 0}],
+            [{}, {"some_predict_param": 0}, {"n_jobs": 2}],
         ),
     )
     def test_historical_forecasts_sanitize_kwargs(self, config):

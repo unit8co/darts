@@ -1,18 +1,20 @@
 import logging
 import math
+import threading
 from copy import deepcopy
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pytest
-from joblib import parallel_config
+from joblib import parallel_backend
 from sklearn.preprocessing import MaxAbsScaler
 
 import darts
 from darts import TimeSeries, concatenate, slice_intersect
 from darts.dataprocessing.pipeline import Pipeline
 from darts.dataprocessing.transformers import (
+    BaseDataTransformer,
     FittableDataTransformer,
     InvertibleDataTransformer,
     Scaler,
@@ -27,6 +29,7 @@ from darts.models import (
     LinearRegressionModel,
     MultivariateModel,
     NaiveDrift,
+    NaiveEnsembleModel,
     NaiveSeasonal,
     Prophet,
     RegressionEnsembleModel,
@@ -2897,13 +2900,18 @@ class TestHistoricalforecast:
             kwargs["data_transformers"] = {"series": Scaler()}
 
         expected = model.historical_forecasts(series, **kwargs)
+        n_blocks_out = []
+
+        def tracked_apply(iterator, *args):
+            tasks = list(iterator)
+            n_blocks_out.append(len(tasks))
+            return _parallel_apply(tasks, *args)
+
         with patch(
-            "darts.models.forecasting.forecasting_model._parallel_apply",
-            wraps=_parallel_apply,
-        ) as mock:
+            "darts.models.forecasting.forecasting_model._parallel_apply", tracked_apply
+        ):
             forecasts = model.historical_forecasts(series, n_jobs=2, **kwargs)
         # blocks without re-training must not be sent to other processes
-        n_blocks_out = [len(call.args[0]) for call in mock.call_args_list]
         assert n_blocks_out == ([n_blocks] if n_blocks else [])
         assert forecasts == expected
 
@@ -2966,39 +2974,89 @@ class TestHistoricalforecast:
         ]
 
     @pytest.mark.parametrize("n_jobs", [1, 2])
-    def test_n_jobs_future_cov_transformer(self, n_jobs):
-        """The transformers are always fitted on the same future covariates, even if fitting the model changes lags."""
+    @pytest.mark.parametrize("ensemble", [False, True])
+    def test_n_jobs_component_lags(self, n_jobs, ensemble):
+        """Default lags that no component uses do not affect the inputs of the model."""
         series = tg.linear_timeseries(length=30, column_name="a")
         future_covariates = tg.linear_timeseries(length=50, column_name="a") ** 2
-        fit_lengths = []
 
-        class TrackedScaler(Scaler):
-            def fit(self, series, *args, **kwargs):
-                fit_lengths.append(len(series[0]) - (len(fit_lengths)))
-                return super().fit(series, *args, **kwargs)
+        def get_fit_inputs(default, default_future):
+            model = LinearRegressionModel(
+                lags={"a": [-1], **default},
+                lags_future_covariates={"a": [0], **default_future},
+            )
+            if ensemble:
+                model = NaiveEnsembleModel([model, LinearRegressionModel(lags=1)])
+            model_cls = type(model)
+            fit_wrapper = model_cls._fit_wrapper
+            inputs = []
 
-        model = LinearRegressionModel(
-            lags=2, lags_future_covariates={"a": [0], "default_lags": [0, 9]}
-        )
-        with parallel_config(backend="threading"):
+            def tracked_fit(self, *args, **kwargs):
+                inputs.append((
+                    len(kwargs["series"]),
+                    len(kwargs["val_series"]),
+                    kwargs["future_covariates"],
+                ))
+                return fit_wrapper(self, *args, **kwargs)
+
+            with (
+                patch.object(model_cls, "_fit_wrapper", tracked_fit),
+                parallel_backend("threading"),
+            ):
+                model.historical_forecasts(
+                    series,
+                    future_covariates=future_covariates,
+                    start=-4,
+                    start_format="position",
+                    val_length=2,
+                    data_transformers={"future_covariates": Scaler()},
+                    n_jobs=n_jobs,
+                )
+            return sorted(inputs, key=lambda x: x[0])
+
+        inputs = get_fit_inputs({"default_lags": [-10]}, {"default_lags": [0, 9]})
+        assert inputs == get_fit_inputs({}, {})
+        # two validation labels, and one step for the target lag -1
+        assert [val_length for _, val_length, _ in inputs] == [3] * 4
+
+    def test_component_lags_transformer_adds_component(self):
+        """The default lags are used if a transformer adds a component."""
+
+        class AddSquare(BaseDataTransformer):
+            @staticmethod
+            def ts_transform(series, params):
+                return series.stack((series**2).with_columns_renamed("a", "square"))
+
+        series = tg.linear_timeseries(length=30, column_name="a")
+        val_lengths = []
+        fit_wrapper = LinearRegressionModel._fit_wrapper
+
+        def tracked_fit(self, *args, **kwargs):
+            val_lengths.append(len(kwargs["val_series"]))
+            return fit_wrapper(self, *args, **kwargs)
+
+        model = LinearRegressionModel(lags={"a": [-1], "default_lags": [-10]})
+        with patch.object(LinearRegressionModel, "_fit_wrapper", tracked_fit):
             model.historical_forecasts(
                 series,
-                future_covariates=future_covariates,
-                start=-4,
+                start=-2,
                 start_format="position",
-                data_transformers={"future_covariates": TrackedScaler()},
-                n_jobs=n_jobs,
+                val_length=2,
+                data_transformers={"series": AddSquare()},
             )
-        assert len(set(fit_lengths)) == 1
+        assert val_lengths == [12, 12]
 
     def test_n_jobs_local_function(self):
         """A custom `retrain` function does not have to be picklable, and an unfitted model still raises an error."""
+
+        lock = threading.Lock()
 
         def make_retrain(first):
             def func(
                 counter, pred_time, train_series, past_covariates, future_covariates
             ):
-                return counter % 3 == first
+                with lock:
+                    return counter % 3 == first
 
             return func
 

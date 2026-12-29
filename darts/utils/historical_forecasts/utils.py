@@ -23,7 +23,7 @@ from darts.dataprocessing.transformers import (
 from darts.logging import get_logger, raise_log
 from darts.timeseries import TimeSeries, slice_intersect
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
-from darts.utils.data.tabularization.utils import TARGET
+from darts.utils.data.tabularization.utils import FUTURE_COV, TARGET
 from darts.utils.ts_utils import (
     SeriesType,
     get_series_seq_type,
@@ -510,7 +510,7 @@ def _historical_forecasts_sanitize_kwargs(
     """Convert kwargs to dictionary, check that their content is compatible with called methods."""
     hfc_args = set(inspect.signature(model.historical_forecasts).parameters)
     # replace `forecast_horizon` with `n` and allow some duplicate parameters
-    hfc_args = hfc_args - {"forecast_horizon", "verbose"}
+    hfc_args = hfc_args - {"forecast_horizon", "verbose", "n_jobs"}
     hfc_args = hfc_args.union({"n"})
 
     if fit_kwargs is None:
@@ -1687,6 +1687,26 @@ def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
     from darts.models.forecasting.sklearn_model import SKLearnModel
 
     return isinstance(model, SKLearnModel)
+
+
+def _bind_component_lags(
+    model: ForecastingModel,
+    series: Sequence[TimeSeries],
+    future_covariates: Sequence[TimeSeries] | None,
+) -> None:
+    """Binds component-specific lags of an untrained model to the components of the (transformed) series.
+
+    Before that, the extreme lags also include the default lags, even if no component uses them.
+    """
+    for model_ in getattr(model, "forecasting_models", [model]):
+        if not _is_sklearn_like(model_) or model_.tabularizer.is_fitted:
+            continue
+        # with encoders, `fit()` adds components to the future covariates
+        future_covs = None if model_.add_encoders else future_covariates
+        for kind, series_ in ((TARGET, series), (FUTURE_COV, future_covs)):
+            lags = model_.tabularizer.lags_for(kind)
+            if lags is not None and lags.is_component_specific and series_ is not None:
+                lags.fit(series_)
 
 
 def _get_pred_train_series(
