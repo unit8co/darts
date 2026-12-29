@@ -1693,20 +1693,43 @@ def _bind_component_lags(
     model: ForecastingModel,
     series: Sequence[TimeSeries],
     future_covariates: Sequence[TimeSeries] | None,
+    skip_mismatch: bool = False,
 ) -> None:
-    """Binds component-specific lags of an untrained model to the components of the (transformed) series.
+    """Binds component-specific lags of an untrained model to the components of the series.
 
     Before that, the extreme lags also include the default lags, even if no component uses them.
+    With `skip_mismatch=True`, lags that do not match the components are left as they are instead of raising an error.
     """
-    for model_ in getattr(model, "forecasting_models", [model]):
-        if not _is_sklearn_like(model_) or model_.tabularizer.is_fitted:
+    # ensemble and multivariate models wrap other models
+    submodels = getattr(model, "forecasting_models", None)
+    if submodels is None and hasattr(model, "_base_model"):
+        submodels = [model._base_model]
+    if submodels is not None:
+        for submodel in submodels:
+            _bind_component_lags(submodel, series, future_covariates, skip_mismatch)
+        return
+
+    if not _is_sklearn_like(model) or model._fit_called:
+        return
+    encoders = model.initialize_encoders()
+    for kind, series_ in ((TARGET, series), (FUTURE_COV, future_covariates)):
+        lags = model.tabularizer.lags_for(kind)
+        if lags is None or not lags.is_component_specific or series_ is None:
             continue
-        # with encoders, `fit()` adds components to the future covariates
-        future_covs = None if model_.add_encoders else future_covariates
-        for kind, series_ in ((TARGET, series), (FUTURE_COV, future_covs)):
-            lags = model_.tabularizer.lags_for(kind)
-            if lags is not None and lags.is_component_specific and series_ is not None:
-                lags.fit(series_)
+        if kind == TARGET and encoders.encoding_available:
+            # `fit()` uses the declared target lags to set the time span of the encodings
+            continue
+        if kind == FUTURE_COV and encoders.future_encoders:
+            # `fit()` adds the encodings as components to the future covariates
+            continue
+        if skip_mismatch:
+            components = set(get_single_series(series_).components)
+            provided = set(lags.component_lags)
+            if provided - components or (
+                lags.default is None and components - provided
+            ):
+                continue
+        lags.fit(series_)
 
 
 def _get_pred_train_series(

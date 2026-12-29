@@ -55,7 +55,12 @@ from darts.utils.likelihood_models.base import (
     likelihood_component_names,
     quantile_names,
 )
-from darts.utils.ts_utils import SeriesType, get_series_seq_type, series2seq
+from darts.utils.ts_utils import (
+    SeriesType,
+    get_series_seq_type,
+    get_single_series,
+    series2seq,
+)
 from darts.utils.utils import _parallel_apply
 
 if TORCH_AVAILABLE:
@@ -3018,6 +3023,59 @@ class TestHistoricalforecast:
         assert inputs == get_fit_inputs({}, {})
         # two validation labels, and one step for the target lag -1
         assert [val_length for _, val_length, _ in inputs] == [3] * 4
+
+    @pytest.mark.parametrize("wrapper", ["none", "ensemble", "multivariate"])
+    def test_component_lags_transformer_fit(self, wrapper):
+        """Transformers are fit once per re-training, and only on future steps that the model uses."""
+        series = tg.linear_timeseries(length=30, column_name="a")
+        future_covariates = tg.linear_timeseries(length=50, column_name="a")
+        model = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates={"a": [0], "default_lags": [9]},
+            # past encodings do not change the components of the future covariates
+            lags_past_covariates=1,
+            add_encoders={"position": {"past": ["relative"]}},
+        )
+        if wrapper == "ensemble":
+            model = NaiveEnsembleModel([model, LinearRegressionModel(lags=1)])
+        elif wrapper == "multivariate":
+            model = MultivariateModel(model)
+
+        fit_ends = {"series": [], "future_covariates": []}
+
+        class TrackedScaler(Scaler):
+            def fit(self, series, *args, **kwargs):
+                fit_ends[self.name].append(get_single_series(series).end_time())
+                return super().fit(series, *args, **kwargs)
+
+        model.historical_forecasts(
+            series,
+            future_covariates=future_covariates,
+            start=-3,
+            start_format="position",
+            data_transformers={key: TrackedScaler(name=key) for key in fit_ends},
+        )
+        assert len(fit_ends["series"]) == 3
+        assert fit_ends["future_covariates"] == [
+            end + series.freq for end in fit_ends["series"]
+        ]
+
+    @pytest.mark.parametrize("ensemble", [False, True])
+    def test_component_lags_encoders_same_as_fit(self, ensemble):
+        """Re-training generates the same encodings as `fit()`, also if no component uses the default lags."""
+        series = tg.gaussian_timeseries(length=40, column_name="a")
+        model = LinearRegressionModel(
+            lags={"a": [-1], "default_lags": [-5]},
+            lags_past_covariates=[-2, -1],
+            add_encoders={"datetime_attribute": {"past": ["dayofweek"]}},
+        )
+        if ensemble:
+            model = NaiveEnsembleModel([model, LinearRegressionModel(lags=1)])
+        forecast = model.historical_forecasts(
+            series, start=-1, start_format="position", forecast_horizon=1
+        )
+        expected = model.untrained_model().fit(series[:-1]).predict(1)
+        np.testing.assert_allclose(forecast.values(), expected.values())
 
     def test_component_lags_transformer_adds_component(self):
         """The default lags are used if a transformer adds a component."""

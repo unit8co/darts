@@ -1142,6 +1142,14 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 if apply_retrain:
                     # get a new instance of the model
                     model = model.untrained_model()
+                    if data_transformers:
+                        # transformers usually keep the components, so that their final lags are already known here
+                        _bind_component_lags(
+                            model,
+                            train_series_,
+                            future_covariates_,
+                            skip_mismatch=True,
+                        )
                 max_future_cov_lag = model.extreme_lags[5]
 
                 # apply data transformers; only fit transformers if it is a retraining iteration (`apply_retrain=True`)
@@ -1171,21 +1179,22 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 if apply_retrain:
                     # some declared lags might not be used by any component of the transformed series
                     _bind_component_lags(model, train_series_tf, future_covariates_tf)
-                    if data_transformers and (
-                        model.extreme_lags[5] != max_future_cov_lag
+                    if (
+                        data_transformers
+                        and data_transformers.get("future_covariates") is not None
+                        and model.extreme_lags[5] != max_future_cov_lag
                     ):
-                        # fit the transformers again, only up to the last future step that the model uses
-                        (
-                            train_series_tf,
-                            pred_series_tf,
-                            past_covariates_tf,
-                            future_covariates_tf,
-                        ) = _apply_data_transformers(
+                        # fit the transformer again, only up to the last future step that the model uses
+                        *_, future_covariates_tf = _apply_data_transformers(
                             series=train_series_,
-                            pred_series=pred_series_,
-                            past_covariates=past_covariates_,
+                            pred_series=None,
+                            past_covariates=None,
                             future_covariates=future_covariates_,
-                            data_transformers=data_transformers,
+                            data_transformers={
+                                "future_covariates": data_transformers[
+                                    "future_covariates"
+                                ]
+                            },
                             max_future_cov_lag=model.extreme_lags[5],
                             fit_transformers=True,
                         )
