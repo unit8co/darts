@@ -1687,3 +1687,31 @@ def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
     from darts.models.forecasting.sklearn_model import SKLearnModel
 
     return isinstance(model, SKLearnModel)
+
+
+def _get_pred_train_series(
+    series: Sequence[TimeSeries],
+    pred_time: TimeStamp,
+    train_length: int | None,
+    val_length: int,
+) -> tuple[Sequence[TimeSeries], Sequence[TimeSeries]]:
+    """Returns the series available for prediction at `pred_time`, and the ones to train the model on."""
+    # get current prediction input; drop everything after `pred_time`
+    if pred_time <= get_single_series(series).end_time():
+        pred_series = [s.drop_after(pred_time, keep_point=False) for s in series]
+    else:
+        pred_series = series
+
+    # get current training input (already account for potential validation set);
+    if train_length and len(get_single_series(pred_series)) > train_length:
+        # moving training window with potential validation window
+        train_series = [
+            s[-(train_length + val_length) : -val_length or None] for s in pred_series
+        ]
+    elif val_length:
+        # expanding training window with validation window
+        train_series = [s[:-val_length] for s in pred_series]
+    else:
+        # expanding training window
+        train_series = pred_series
+    return pred_series, train_series

@@ -416,6 +416,7 @@ class ConformalModel(GlobalForecastingModel, ABC):
         predict_kwargs: dict[str, Any] | None = None,
         sample_weight: TimeSeriesLike | str | None = None,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> TimeSeries | list[TimeSeries] | list[list[TimeSeries]]:
         """Generates calibrated historical forecasts by simulating predictions at various points in time throughout the
         history of the provided (potentially multiple) `series`. This process involves retrospectively applying the
@@ -540,6 +541,8 @@ class ConformalModel(GlobalForecastingModel, ABC):
             Currently ignored by conformal models.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            Currently ignored by conformal models, since the underlying model is never re-trained.
 
         Returns
         -------
@@ -659,6 +662,7 @@ class ConformalModel(GlobalForecastingModel, ABC):
         predict_kwargs: dict[str, Any] | None = None,
         sample_weight: TimeSeriesLike | str | None = None,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> float | np.ndarray | list[float] | list[np.ndarray]:
         r"""Compute error values that the model produced for historical forecasts on (potentially multiple) `series`.
 
@@ -805,6 +809,8 @@ class ConformalModel(GlobalForecastingModel, ABC):
             Currently ignored by conformal models.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            Currently ignored by conformal models, since the underlying model is never re-trained.
 
         Returns
         -------
@@ -892,6 +898,7 @@ class ConformalModel(GlobalForecastingModel, ABC):
         sample_weight: TimeSeriesLike | str | None = None,
         values_only: bool = False,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> TimeSeries | list[TimeSeries] | list[list[TimeSeries]]:
         """Compute the residuals that the model produced for historical forecasts on (potentially multiple) `series`.
 
@@ -1041,6 +1048,8 @@ class ConformalModel(GlobalForecastingModel, ABC):
             Whether to return the residuals as `np.ndarray`. If `False`, returns residuals as `TimeSeries`.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            Currently ignored by conformal models, since the underlying model is never re-trained.
 
         Returns
         -------

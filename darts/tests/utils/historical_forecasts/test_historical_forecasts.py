@@ -6,6 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
+from joblib import parallel_config
 from sklearn.preprocessing import MaxAbsScaler
 
 import darts
@@ -28,6 +29,7 @@ from darts.models import (
     NaiveDrift,
     NaiveSeasonal,
     Prophet,
+    RegressionEnsembleModel,
     XGBModel,
 )
 from darts.models.forecasting.forecasting_model import (
@@ -51,6 +53,7 @@ from darts.utils.likelihood_models.base import (
     quantile_names,
 )
 from darts.utils.ts_utils import SeriesType, get_series_seq_type, series2seq
+from darts.utils.utils import _parallel_apply
 
 if TORCH_AVAILABLE:
     import torch
@@ -2839,6 +2842,193 @@ class TestHistoricalforecast:
         assert len(forecasts[2]) == len(forecasts[3]) == n_fcs + add_fcs - 1
         assert all([fc.end_time() == series.end_time() for fc in forecasts[:3]])
         assert forecasts[3].end_time() == series.end_time() - series.freq
+
+    @staticmethod
+    def _retrain_long_series(
+        counter, pred_time, train_series, past_covariates, future_covariates
+    ):
+        return counter == 0 or len(train_series) % 3 == 0
+
+    @staticmethod
+    def _retrain_late(
+        counter, pred_time, train_series, past_covariates, future_covariates
+    ):
+        return counter > 0 and counter % 4 == 0
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            # (hfc kwargs, expected number of parallel blocks for two series with 15 forecasts each)
+            ({"retrain": True}, 30),
+            ({"retrain": True, "last_points_only": False, "val_length": 2}, 30),
+            ({"retrain": 5}, 6),
+            ({"retrain": 5, "scale": True}, 6),
+            ({"retrain": 5, "apply_globally": True, "scale": True}, 3),
+            ({"retrain": "_retrain_long_series"}, 11),
+            # series 0 starts with the pre-trained model, series 1 with the last model from series 0
+            ({"retrain": "_retrain_late", "fit": True}, 6),
+            ({"retrain": 5, "num_samples": 10, "random_state": 1}, 6),
+            ({"retrain": False, "fit": True, "enable_optimization": False}, 0),
+        ],
+    )
+    def test_n_jobs(self, config):
+        """Running in parallel gives the same forecasts as running sequentially."""
+        kwargs, n_blocks = config
+        kwargs = {
+            "forecast_horizon": 2,
+            "start": -14,
+            "start_format": "position",
+            "overlap_end": True,
+            **kwargs,
+        }
+        series = [
+            tg.linear_timeseries(length=40) + tg.gaussian_timeseries(length=40),
+            tg.sine_timeseries(length=38, value_frequency=0.1),
+        ]
+        model_kwargs = {}
+        if "num_samples" in kwargs:
+            model_kwargs = {"likelihood": "quantile", "quantiles": [0.1, 0.5, 0.9]}
+        model = LinearRegressionModel(lags=3, **model_kwargs)
+        if kwargs.pop("fit", False):
+            model.fit(series)
+        if isinstance(kwargs["retrain"], str):
+            kwargs["retrain"] = getattr(self, kwargs["retrain"])
+        if kwargs.pop("scale", False):
+            kwargs["data_transformers"] = {"series": Scaler()}
+
+        expected = model.historical_forecasts(series, **kwargs)
+        with patch(
+            "darts.models.forecasting.forecasting_model._parallel_apply",
+            wraps=_parallel_apply,
+        ) as mock:
+            forecasts = model.historical_forecasts(series, n_jobs=2, **kwargs)
+        # blocks without re-training must not be sent to other processes
+        n_blocks_out = [len(call.args[0]) for call in mock.call_args_list]
+        assert n_blocks_out == ([n_blocks] if n_blocks else [])
+        assert forecasts == expected
+
+    @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
+    @pytest.mark.parametrize("config", ["no_retrain", "late_retrain", "ensemble"])
+    def test_n_jobs_fitted_torch_model(self, config):
+        """Fitted torch models lose their network when sent to another process, so they must not be sent."""
+        series = tg.linear_timeseries(length=40, dtype=np.float32)
+        model = NLinearModel(
+            input_chunk_length=4,
+            output_chunk_length=1,
+            n_epochs=1,
+            random_state=42,
+            **tfm_kwargs,
+        )
+        model.fit(series[:20])
+        kwargs = {"start": -6, "start_format": "position"}
+        if config == "no_retrain":
+            kwargs.update({"retrain": False, "enable_optimization": False})
+        elif config == "late_retrain":
+            kwargs["retrain"] = self._retrain_late
+        else:
+            model = RegressionEnsembleModel(
+                [model], regression_train_n_points=10, train_forecasting_models=False
+            )
+        assert model.historical_forecasts(
+            series, n_jobs=2, **kwargs
+        ) == model.historical_forecasts(series, **kwargs)
+
+    @pytest.mark.parametrize("n_jobs", [1, 2])
+    def test_retrain_only_first_series(self, n_jobs):
+        """The last model trained on the first series can be used for the next series."""
+        series = [
+            tg.linear_timeseries(length=20, column_name="a"),
+            tg.linear_timeseries(length=30, column_name="b"),
+        ]
+
+        def retrain(
+            counter, pred_time, train_series, past_covariates, future_covariates
+        ):
+            return train_series.components[0] == "a"
+
+        model = LinearRegressionModel(lags=3)
+        forecasts = model.historical_forecasts(
+            series, start=8, retrain=retrain, n_jobs=n_jobs
+        )
+        assert [len(fc) for fc in forecasts] == [12, 22]
+
+    @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
+    @pytest.mark.parametrize("n_jobs", [1, 2])
+    def test_multiple_series_same_as_single_series(self, n_jobs):
+        """Re-training on one series must not affect which forecasts are generated for the next series."""
+        series = [tg.linear_timeseries(length=30), tg.linear_timeseries(length=25)]
+        kwargs = {"train_length": 12, "n_jobs": n_jobs}
+        model = GlobalNaiveDrift(
+            input_chunk_length=4, output_chunk_length=1, **tfm_kwargs
+        )
+        assert model.historical_forecasts(series, **kwargs) == [
+            model.historical_forecasts(s, **kwargs) for s in series
+        ]
+
+    @pytest.mark.parametrize("n_jobs", [1, 2])
+    def test_n_jobs_future_cov_transformer(self, n_jobs):
+        """The transformers are always fitted on the same future covariates, even if fitting the model changes lags."""
+        series = tg.linear_timeseries(length=30, column_name="a")
+        future_covariates = tg.linear_timeseries(length=50, column_name="a") ** 2
+        fit_lengths = []
+
+        class TrackedScaler(Scaler):
+            def fit(self, series, *args, **kwargs):
+                fit_lengths.append(len(series[0]) - (len(fit_lengths)))
+                return super().fit(series, *args, **kwargs)
+
+        model = LinearRegressionModel(
+            lags=2, lags_future_covariates={"a": [0], "default_lags": [0, 9]}
+        )
+        with parallel_config(backend="threading"):
+            model.historical_forecasts(
+                series,
+                future_covariates=future_covariates,
+                start=-4,
+                start_format="position",
+                data_transformers={"future_covariates": TrackedScaler()},
+                n_jobs=n_jobs,
+            )
+        assert len(set(fit_lengths)) == 1
+
+    def test_n_jobs_local_function(self):
+        """A custom `retrain` function does not have to be picklable, and an unfitted model still raises an error."""
+
+        def make_retrain(first):
+            def func(
+                counter, pred_time, train_series, past_covariates, future_covariates
+            ):
+                return counter % 3 == first
+
+            return func
+
+        series = tg.linear_timeseries(length=20)
+        model = LinearRegressionModel(lags=3)
+        kwargs = {"start": 0.6, "retrain": make_retrain(0)}
+        assert model.historical_forecasts(
+            series, n_jobs=2, **kwargs
+        ) == model.historical_forecasts(series, **kwargs)
+
+        kwargs["retrain"] = make_retrain(1)
+        with pytest.raises(ValueError, match="the model has not been fit before"):
+            model.historical_forecasts(series, n_jobs=2, **kwargs)
+
+    def test_n_jobs_backtest_and_residuals(self):
+        series = tg.linear_timeseries(length=30) + tg.gaussian_timeseries(length=30)
+        model = LinearRegressionModel(lags=3)
+        with patch.object(
+            LinearRegressionModel,
+            "historical_forecasts",
+            autospec=True,
+            side_effect=LinearRegressionModel.historical_forecasts,
+        ) as mock:
+            assert model.backtest(series, start=0.6, n_jobs=2) == model.backtest(
+                series, start=0.6
+            )
+            assert model.residuals(series, start=0.6, n_jobs=2) == model.residuals(
+                series, start=0.6
+            )
+        assert [c.kwargs["n_jobs"] for c in mock.call_args_list] == [2, 1, 2, 1]
 
     def test_retrain(self):
         """test historical_forecasts for an untrained model with different retrain values."""
