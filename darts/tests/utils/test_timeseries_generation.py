@@ -740,6 +740,27 @@ class TestTimeSeriesGenerationInputValidation:
     def test_gaussian_timeseries_wrong_std_shape(self):
         with pytest.raises(ValueError, match="matrix of standard deviations"):
             gaussian_timeseries(length=10, std=np.ones((5, 5)))
+        with pytest.raises(ValueError, match="matrix of standard deviations"):
+            gaussian_timeseries(start=0, end=9, std=np.ones((5, 5)))
+
+    @pytest.mark.parametrize(
+        "index_kwargs",
+        [
+            {"length": 10},
+            {"start": 0, "end": 9},
+            {"start": pd.Timestamp("2000-01-01"), "end": pd.Timestamp("2000-01-10")},
+        ],
+    )
+    def test_gaussian_timeseries_covariance_matrix(self, index_kwargs):
+        mean = np.arange(10, dtype=float)
+
+        # a zero covariance matrix returns exactly the mean
+        ts = gaussian_timeseries(mean=mean, std=np.zeros((10, 10)), **index_kwargs)
+        assert len(ts) == 10
+        np.testing.assert_array_equal(ts.values().flatten(), mean)
+
+        ts = gaussian_timeseries(mean=mean, std=np.eye(10), **index_kwargs)
+        assert len(ts) == 10
 
     def test_autoregressive_timeseries_start_values_length(self):
         with pytest.raises(ValueError, match="start_values must have same length"):

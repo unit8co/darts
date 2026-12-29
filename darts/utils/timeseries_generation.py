@@ -273,8 +273,12 @@ def gaussian_timeseries(
         A white noise TimeSeries created as indicated above.
     """
 
+    index = generate_index(
+        start=start, end=end, freq=freq, length=length, name=TIMES_NAME
+    )
+    n = len(index)
     if isinstance(mean, np.ndarray):
-        if mean.shape != (length,):
+        if mean.shape != (n,):
             raise_log(
                 ValueError(
                     "If a vector of means is provided, "
@@ -282,7 +286,7 @@ def gaussian_timeseries(
                 ),
             )
     if isinstance(std, np.ndarray):
-        if std.shape != (length, length):
+        if std.shape != (n, n):
             raise_log(
                 ValueError(
                     "If a matrix of standard deviations is provided, "
@@ -290,10 +294,12 @@ def gaussian_timeseries(
                 ),
             )
 
-    index = generate_index(
-        start=start, end=end, freq=freq, length=length, name=TIMES_NAME
-    )
-    values = np.random.normal(mean, std, size=len(index)).astype(dtype)
+    if isinstance(std, np.ndarray):
+        # `std` is a covariance matrix: sample all steps jointly
+        mean = np.broadcast_to(mean, (len(index),))
+        values = np.random.multivariate_normal(mean, std).astype(dtype)
+    else:
+        values = np.random.normal(mean, std, size=len(index)).astype(dtype)
     return TimeSeries(
         times=index,
         values=values,

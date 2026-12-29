@@ -12,9 +12,22 @@
 #
 import os
 import sys
+import warnings
 from datetime import datetime
 
+from sphinx.deprecation import RemovedInSphinx10Warning
+
 sys.path.insert(0, os.path.abspath("../.."))
+
+# sphinx-autodoc-typehints (latest version supporting Python 3.11) still calls
+# `set_application()` on its docutils parser, which Sphinx 9 deprecates. The
+# plugin's own code is the source of the warning, so filter it here. Remove this
+# once the minimum supported Python version allows a newer sphinx-autodoc-typehints.
+warnings.filterwarnings(
+    "ignore",
+    category=RemovedInSphinx10Warning,
+    module=r"sphinx_autodoc_typehints\._parser",
+)
 
 
 # -- Project information -----------------------------------------------------
@@ -67,6 +80,10 @@ exclude_members = [
     "randint",
     "CustomRNNModule",
     "CustomBlockRNNModule",
+    # DenseCostMatrix subclasses numpy.ndarray; Sphinx 9 documents the inherited
+    # ndarray.prod, whose builtin signature cannot be formatted. The "ndarray" entry in
+    # exclude_parent_classes does not catch it, so exclude the member explicitly.
+    "prod",
 ]
 
 autodoc_default_options = {

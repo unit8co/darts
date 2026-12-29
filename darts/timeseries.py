@@ -1594,9 +1594,24 @@ class TimeSeries:
         return self[self.top_level_component] if self.has_hierarchy else None
 
     @property
-    def bottom_level_series(self) -> list[Self] | None:
-        """The series containing the bottom-level components of this series in the same order as they appear in the
-        series, or `None` if the series has no hierarchy.
+    def bottom_level_series(self) -> Self | None:
+        """A single series containing all bottom-level components in their original order.
+
+        Returns `None` if the series has no hierarchy.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[30., 10., 20.], [45., 25., 20.]]),
+        ...     columns=["total", "north", "south"],
+        ...     hierarchy={"north": ["total"], "south": ["total"]},
+        ... )
+        >>> sales.bottom_level_series
+           north  south
+        0   10.0   20.0
+        1   25.0   20.0
         """
         return (
             self[[c for c in self.components if c in self.bottom_level_components]]

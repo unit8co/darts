@@ -142,6 +142,8 @@ class RINorm(nn.Module):
         ``x`` has shape ``(batch_size, output_chunk_length, n_targets, 1)``.
         Scales use the absolute inverse affine weight and are not shifted.
         """
+        # 16-bit precision would underflow to a scale of 0, as in the likelihoods
+        x = x.to(torch.promote_types(x.dtype, torch.float32))
         scale = nn.functional.softplus(x) * self.stdev.unsqueeze(-1)
         if self.affine:
             scale = scale / (self.affine_weight + self.eps * self.eps).abs().view(

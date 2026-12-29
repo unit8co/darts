@@ -16,10 +16,7 @@ from darts.models.components.layer_norm_variants import (
     RINorm,
     RMSNorm,
 )
-from darts.utils.likelihood_models.torch import (
-    MIN_CAUCHY_GAMMA_SAMPLING,
-    CauchyLikelihood,
-)
+from darts.utils.likelihood_models.torch import CauchyLikelihood
 
 
 class TestLayerNormVariants:
@@ -81,7 +78,7 @@ class TestLayerNormVariants:
         )
         torch.testing.assert_close(
             gamma,
-            expected.squeeze(-1).clamp_min(MIN_CAUCHY_GAMMA_SAMPLING),
+            expected.squeeze(-1).clamp_min(torch.finfo(dtype).eps),
             atol=0,
             rtol=1e-5,
         )
@@ -89,3 +86,20 @@ class TestLayerNormVariants:
         assert torch.isfinite(raw.grad).all()
         if affine:
             assert torch.isfinite(rin.affine_weight.grad).all()
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    @pytest.mark.parametrize("stats_dtype", [torch.float32, None])
+    def test_rin_inverse_scale_low_precision(self, dtype, stats_dtype):
+        """Raw scales below the 16-bit softplus range are not lost, also if only the outputs are 16-bit
+        (as in mixed precision)."""
+        rin = RINorm(input_dim=1, affine=False)
+        rin(torch.tensor([[[10.0], [30.0]]], dtype=stats_dtype or dtype))
+        raw = torch.tensor([-20.0, -2.0, 3.0]).reshape(1, 3, 1, 1)
+        output = rin.inverse_scale(raw.to(dtype))
+        assert output.dtype == torch.float32
+        torch.testing.assert_close(
+            torch.nn.functional.softplus(output),
+            torch.nn.functional.softplus(raw) * rin.stdev.float().unsqueeze(-1),
+            atol=0,
+            rtol=1e-3,
+        )
