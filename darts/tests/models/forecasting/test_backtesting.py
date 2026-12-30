@@ -1997,3 +1997,19 @@ class TestBacktesting:
             reduction=None,
         )
         assert np.all(np.isnan(bt_no_red))
+
+    @pytest.mark.parametrize("config", param_product([True, False], [True, False]))
+    def test_backtest_start_sequence_and_frequency_stride(self, config):
+        """backtest with a sequence of `start` points or a frequency `stride`."""
+        retrain, last_points_only = config
+        series = rt(length=120, start=pd.Timestamp("2000-01-01"), freq="D")
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {"retrain": retrain, "last_points_only": last_points_only}
+
+        start = pd.date_range("2000-02-01", periods=3, freq="MS")
+        hfc = model.historical_forecasts(series, start=start, **kwargs)
+        bt = model.backtest(
+            series=series, historical_forecasts=hfc, last_points_only=last_points_only
+        )
+        assert model.backtest(series=series, start=start, **kwargs) == bt
+        assert model.backtest(series=series, stride="MS", **kwargs) == bt

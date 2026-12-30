@@ -911,3 +911,19 @@ class TestResiduals:
                 assert isinstance(res, list) and len(res) == 1
                 assert len(res[0]) == 1
                 assert np.all(np.isnan(res[0].all_values()))
+
+    @pytest.mark.parametrize("config", param_product([True, False], [True, False]))
+    def test_residuals_start_sequence_and_frequency_stride(self, config):
+        """residuals with a sequence of `start` points or a frequency `stride`."""
+        retrain, last_points_only = config
+        series = lt(length=120, start=pd.Timestamp("2000-01-01"), freq="D") ** 2
+        model = LinearRegressionModel(lags=2).fit(series)
+        kwargs = {"retrain": retrain, "last_points_only": last_points_only}
+
+        start = pd.date_range("2000-02-01", periods=3, freq="MS")
+        hfc = model.historical_forecasts(series, start=start, **kwargs)
+        res = model.residuals(
+            series=series, historical_forecasts=hfc, last_points_only=last_points_only
+        )
+        assert model.residuals(series=series, start=start, **kwargs) == res
+        assert model.residuals(series=series, stride="MS", **kwargs) == res
