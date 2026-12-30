@@ -5,6 +5,7 @@ Metrics
 Some metrics to compare time series.
 """
 
+import warnings
 from collections.abc import Callable, Sequence
 
 import numpy as np
@@ -24,6 +25,7 @@ from darts.metrics.utils import (
     _get_values_or_raise,
     _get_wrapped_metric,
     _LabelReduction,
+    _nansum_or_nan,
     _safe_divide,
     classification_support,
     interval_support,
@@ -1842,8 +1844,8 @@ def wmape(
     )
 
     return 100.0 * _safe_divide(
-        np.nansum(np.abs(y_true - y_pred), axis=TIME_AX),
-        np.nansum(np.abs(y_true), axis=TIME_AX),
+        _nansum_or_nan(np.abs(y_true - y_pred), axis=TIME_AX),
+        _nansum_or_nan(np.abs(y_true), axis=TIME_AX),
         zero_division=zero_division,
         zero_fill=0.0,
         strict_zero=True,
@@ -2190,8 +2192,8 @@ def ope(
         q=q,
     )
     y_true_sum, y_pred_sum = (
-        np.nansum(y_true, axis=TIME_AX),
-        np.nansum(y_pred, axis=TIME_AX),
+        _nansum_or_nan(y_true, axis=TIME_AX),
+        _nansum_or_nan(y_pred, axis=TIME_AX),
     )
     ope_ = 100.0 * _safe_divide(
         y_true_sum - y_pred_sum,
@@ -2524,9 +2526,11 @@ def r2_score(
         remove_nan_union=True,
         q=q,
     )
-    ss_errors = np.nansum((y_true - y_pred) ** 2, axis=TIME_AX)
-    y_hat = np.nanmean(y_true, axis=TIME_AX)
-    ss_tot = np.nansum((y_true - y_hat) ** 2, axis=TIME_AX)
+    ss_errors = _nansum_or_nan((y_true - y_pred) ** 2, axis=TIME_AX)
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        y_hat = np.nanmean(y_true, axis=TIME_AX)
+    ss_tot = _nansum_or_nan((y_true - y_hat) ** 2, axis=TIME_AX)
     # `ss_tot` is zero for a constant `actual_series`. The fill applies to the ratio
     # rather than to the metric, so `zero_fill=0.0` is what gives R^2 = 1.0 for the
     # 0/0 case, the best score
@@ -3035,8 +3039,8 @@ def qr(
         q=None,
         remove_nan_union=True,
     )
-    z_true = np.nansum(z_true, axis=TIME_AX)
-    z_hat = np.nansum(
+    z_true = _nansum_or_nan(z_true, axis=TIME_AX)
+    z_hat = _nansum_or_nan(
         z_hat, axis=TIME_AX
     )  # aggregate all individual sample realizations
     # quantile loss
