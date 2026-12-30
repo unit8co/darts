@@ -11,6 +11,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Improved**
 
+- Added parameter `nonnegative` to `MinTReconciliator` to constrain the reconciled forecasts to be non-negative, following [Wickramasuriya, Turlach and Hyndman (2020)](https://doi.org/10.1007/s11222-020-09930-0). Time steps and samples whose reconciled forecasts are already non-negative are left unchanged. [#3403](https://github.com/unit8co/darts/pull/3403) by [Qin Dai](https://github.com/Allan-dq).
 - Added support for additional statsmodels' `ARIMA` arguments (e.g. `enforce_stationarity`, `enforce_invertibility`, ...) to `ARIMA` as keyword arguments. Unknown arguments and arguments set by Darts raise a `ValueError`. [#3439](https://github.com/unit8co/darts/pull/3439) by [Yuyao Wang](https://github.com/olivia3395).
 - Improvements to `SKLearnModel` :
   - Added `lags_future_covariates_stepwise` to all `SKLearnModel`s which enables horizon-relative future covariates lags. Meaning that each per-horizon estimator reads only lagged future covariate relative to the step it forecasts. For example `lags_future_covariates=[0]` with `lags_future_covariates_stepwise=True` gives each horizon estimator only the holiday value of its own step. For more information, read the [regression model example](https://unit8co.github.io/darts/examples/20-SKLearnModel-examples.html#Step-wise-future-covariates-lags). [#3213](https://github.com/unit8co/darts/pull/3213) by [JuanCruzC97](https://github.com/JuanCruzC97) and [Dennis Bader](https://github.com/dennisbader).
