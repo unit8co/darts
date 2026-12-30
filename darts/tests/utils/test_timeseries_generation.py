@@ -636,6 +636,24 @@ class TestTimeSeriesGeneration:
             index_weeks_ext, "week_of_year", vals_exp=vals_exp, one_hot=True
         )
 
+    @pytest.mark.parametrize(
+        "start,end",
+        [
+            # short index inside the 53th week of 2020
+            ("2020-12-28", "2020-12-31"),
+            # regular year starting in the 53th week of the previous year
+            ("2021-01-01", "2021-12-31"),
+        ],
+    )
+    def test_datetime_attribute_timeseries_week_53_cyclic(self, start, end):
+        """Check that the 53th week is not aliased to the first week with cyclic encoding"""
+        index = pd.date_range(start=start, end=end, freq="D")
+        vals = index.isocalendar()["week"].to_numpy(dtype=np.int64) - 1
+        assert (vals == 52).any()
+        freq = 2 * np.pi / 53
+        vals_exp = np.stack([np.sin(freq * vals), np.cos(freq * vals)], axis=1)
+        self.helper_routine(index, "week", vals_exp=vals_exp, cyclic=True)
+
     @pytest.mark.parametrize("is_dt", [True, False])
     def test_build_forecast_series_from_schema(self, is_dt):
         components = ["total", "b"]
