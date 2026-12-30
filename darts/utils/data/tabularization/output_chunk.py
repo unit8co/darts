@@ -73,6 +73,18 @@ class OutputChunkStrategy(ABC):
         ``h`` read the step-wise components ``h`` steps after the first step of the output chunk.
         """
 
+    @abstractmethod
+    def feature_row_offset(self, horizon: int) -> int:
+        """How many rows before the row of a forecast's start time the features to predict ``horizon`` are located.
+
+        Assumes consecutive feature rows (one per time step).
+
+        Parameters
+        ----------
+        horizon
+            The index of the forecasting point within ``output_chunk_length``.
+        """
+
     def estimator_index(
         self,
         horizon: int,
@@ -194,6 +206,10 @@ class DirectOutputStrategy(OutputChunkStrategy):
     def estimator_horizons(self) -> range:
         return range(self.output_chunk_length)
 
+    def feature_row_offset(self, horizon: int) -> int:
+        self._validate_horizon(horizon)
+        return 0
+
     def _estimator_index(
         self,
         horizon: int,
@@ -234,6 +250,10 @@ class LastStepOutputStrategy(OutputChunkStrategy):
     @property
     def estimator_horizons(self) -> range:
         return range(self.output_chunk_length - 1, self.output_chunk_length)
+
+    def feature_row_offset(self, horizon: int) -> int:
+        self._validate_horizon(horizon)
+        return self.output_chunk_length - 1 - horizon
 
     def _estimator_index(
         self,

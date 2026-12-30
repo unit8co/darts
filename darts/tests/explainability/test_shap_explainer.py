@@ -1,6 +1,7 @@
 import copy
 import logging
 from datetime import date, timedelta
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -274,28 +275,6 @@ class TestShapExplainer:
             ValueError,
             match="Only models of type `SKLearnModel` or `TorchForecastingModel` are supported.",
         ):
-            ShapExplainer(m)
-
-        # For now, multi_models=False not allowed
-        m = LinearRegressionModel(lags=1, output_chunk_length=2, multi_models=False)
-        m.fit(
-            series=self.target_ts,
-        )
-        with pytest.raises(ValueError):
-            ShapExplainer(
-                m,
-                self.target_ts,
-            )
-
-        # Same for stepwise future covariate lags
-        m = LinearRegressionModel(
-            lags=1,
-            lags_future_covariates=[0],
-            lags_future_covariates_stepwise=True,
-            output_chunk_length=2,
-        )
-        m.fit(self.target_ts, future_covariates=self.target_ts)
-        with pytest.raises(ValueError, match="ShapExplainer does not support"):
             ShapExplainer(m)
 
         # Linear model - also not a MultiOutputRegressor
@@ -990,7 +969,7 @@ class TestShapExplainer:
         )
 
         # check that the appropriate lags are extracted
-        assert all(shap_explain.explainer.background_arr == expected_df)
+        assert all(shap_explain.explainer.background.horizon(0) == expected_df)
         assert model.lagged_feature_names == list(expected_df.columns)
 
         # check that explain() can be called
@@ -1312,7 +1291,7 @@ class TestShapExplainer:
             shap_method="linear",
         )
         assert isinstance(linear_explainer.explainer.explainer, shap.explainers.Linear)
-        assert len(linear_explainer.explainer.background_arr) == 1
+        assert len(linear_explainer.explainer.background) == 1
 
         kernel_model = SKLearnModel(
             lags=1,
@@ -1326,7 +1305,7 @@ class TestShapExplainer:
             background_num_samples=1,
         )
         assert isinstance(kernel_explainer.explainer.explainer, shap.explainers.Kernel)
-        assert len(kernel_explainer.explainer.background_arr) == 1
+        assert len(kernel_explainer.explainer.background) == 1
 
     @pytest.mark.parametrize(
         "config",
@@ -1556,7 +1535,7 @@ class TestShapExplainer:
         with pytest.raises(ValueError, match="Unknown SHAP method `'invalid'`."):
             explainer.explainer._build_explainer(
                 model=model,
-                background_arr=np.array([0.0]),
+                background=explainer.explainer.background,
                 shap_method="invalid",
             )
 
@@ -1594,7 +1573,7 @@ class TestShapExplainer:
             for name in series.columns
             for lag in range(3)
         }
-        foreground_arr = explainer.explainer.background_arr
+        foreground_arr = explainer.explainer.background.horizon(0)
         for h in range(1, ocl + 1):
             for t_idx in range(series.n_components):
                 # SHAP values from running the explainer directly on the estimator
@@ -1680,6 +1659,290 @@ class TestShapExplainer:
             # one row per explained horizon, one column per lagged feature
             assert explanation.values().shape == (2, 6)
             assert np.isfinite(explanation.values()).all()
+
+
+class TestShapExplainerHorizonDependentFeatures:
+    """Tests models where the features depend on the forecast horizon: with step-wise future covariates lags and / or
+    `multi_models=False`."""
+
+    ocl = 3
+    n = 60
+    rng = np.random.default_rng(42)
+    series = TimeSeries.from_times_and_values(
+        pd.date_range("2020-01-01", periods=n, freq="D"),
+        rng.normal(size=(n, 2)),
+        columns=["y0", "y1"],
+    )
+    future_covariates = TimeSeries.from_times_and_values(
+        pd.date_range("2019-12-22", periods=n + 30, freq="D"),
+        rng.normal(size=(n + 30, 2)),
+        columns=["a", "b"],
+    )
+
+    def _fit(self, model_cls=LinearRegressionModel, series=None, **kwargs):
+        kwargs = {
+            "lags": [-3, -1],
+            "lags_future_covariates": [-1, 0],
+            "output_chunk_length": self.ocl,
+            **kwargs,
+        }
+        series = self.series if series is None else series
+        return model_cls(**kwargs).fit(series, future_covariates=self.future_covariates)
+
+    @staticmethod
+    def _reconstruct(explanation: shap.Explanation) -> np.ndarray:
+        """The model output explained by the SHAP values."""
+        return explanation.base_values + explanation.values.sum(axis=1)
+
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            [True, False],  # multi_models
+            [False, True, {"a": True}],  # step-wise lags
+            [1, 2],  # n components
+            [0, 2],  # output chunk shift
+        ),
+    )
+    def test_explanations_match_forecasts(self, config):
+        """SHAP values and base values sum up to the forecasts for all horizons and components."""
+        multi_models, stepwise, n_components, shift = config
+        series = self.series[self.series.columns[:n_components].tolist()]
+        model = self._fit(
+            series=series,
+            multi_models=multi_models,
+            lags_future_covariates_stepwise=stepwise,
+            output_chunk_shift=shift,
+        )
+        explainer = ShapExplainer(model, test_stationarity=False)
+
+        # all forecasts
+        result = explainer.explain()
+        hfc = model.historical_forecasts(
+            series,
+            future_covariates=self.future_covariates,
+            forecast_horizon=self.ocl,
+            retrain=False,
+            overlap_end=True,
+            last_points_only=False,
+        )
+        # (n forecasts, horizon, n components)
+        expected = np.stack([fc.values() for fc in hfc])
+        starts = [fc.start_time() - shift * series.freq for fc in hfc]
+        for h in range(1, self.ocl + 1):
+            for c_idx, comp in enumerate(series.columns):
+                explanation = result.get_explanation(h, comp)
+                assert list(explanation.time_index) == starts
+                assert list(explanation.columns) == model.lagged_feature_names
+                actual = self._reconstruct(result.get_shap_explanation_object(h, comp))
+                np.testing.assert_allclose(actual, expected[:, h - 1, c_idx])
+
+        # last forecast
+        result = explainer.explain_single()
+        pred = model.predict(self.ocl, future_covariates=self.future_covariates)
+        is_horizon_dependent = not multi_models or stepwise is not False
+        for comp in series.columns:
+            shap_object = result.get_shap_explanation_object(comp)
+            np.testing.assert_allclose(
+                self._reconstruct(shap_object), pred[comp].values()[:, 0]
+            )
+            feature_values = result.get_feature_values(comp)
+            assert len(feature_values) == (self.ocl if is_horizon_dependent else 1)
+            assert_array_equal(
+                feature_values.values(), shap_object.data[: len(feature_values)]
+            )
+
+    @pytest.mark.parametrize("multi_models", [True, False])
+    def test_feature_values(self, multi_models):
+        """The feature values are the values that the model reads for each horizon."""
+        model = self._fit(
+            series=self.series["y0"],
+            multi_models=multi_models,
+            lags_future_covariates_stepwise={"a": True},
+        )
+        result = ShapExplainer(model, test_stationarity=False).explain()
+        target = self.series["y0"].to_series()
+        covs = self.future_covariates.to_dataframe()
+        day = self.series.freq
+        for h in range(self.ocl):
+            values = result.get_feature_values(horizon=h + 1).to_dataframe()
+            # with `multi_models=False`, all lags are shifted into the past, except for the step-wise ones, which are
+            # always relative to the horizon
+            shift = 0 if multi_models else h - (self.ocl - 1)
+            a_lag = "a_futcov_lag0" if multi_models else "a_futcov_lag2"
+            assert_array_equal(
+                values["y0_target_lag-1"], target[values.index + (shift - 1) * day]
+            )
+            assert_array_equal(
+                values["b_futcov_lag0"], covs["b"][values.index + shift * day]
+            )
+            assert_array_equal(values[a_lag], covs["a"][values.index + h * day])
+
+    @pytest.mark.parametrize("multi_models", [True, False])
+    def test_multiple_series(self, multi_models):
+        """Horizons never read the features of another series."""
+        model = self._fit(
+            multi_models=multi_models, lags_future_covariates_stepwise=True
+        )
+        series = [self.series, self.series[10:30], self.series[-15:]]
+        covs = [self.future_covariates] * len(series)
+        explainer = ShapExplainer(model, series, None, covs, test_stationarity=False)
+
+        results = explainer.explain()
+        plotted = explainer.explainer.shap_explanations(
+            explainer.explainer.create_shap_input(series, None, covs),
+            horizons=[1, 2, 3],
+            target_components=["y0"],
+        )
+        for h in range(1, self.ocl + 1):
+            expected = results.get_explanation(h, "y0")
+            for ts, explanation in zip(series, expected):
+                assert explanation.end_time() == ts.end_time() + ts.freq
+            np.testing.assert_allclose(
+                plotted[h]["y0"].values,
+                np.concatenate([explanation.values() for explanation in expected]),
+            )
+
+    def test_too_short_series(self):
+        model = self._fit(multi_models=False)
+        explainer = ShapExplainer(model, test_stationarity=False)
+        # enough to create feature rows, but not to predict all horizons
+        short = self.series[:4]
+        with pytest.raises(ValueError, match="foreground series are too short"):
+            explainer.explain(short, None, self.future_covariates)
+
+        # ignored if there are other series
+        covs = [self.future_covariates] * 2
+        adapter = explainer.explainer
+        shap_input = adapter.create_shap_input([short, self.series], None, covs)
+        expected = adapter.create_shap_input(self.series, None, covs[:1])
+        assert shap_input.times.equals(expected.times)
+        for h in range(self.ocl):
+            assert_array_equal(shap_input.horizon(h), expected.horizon(h))
+
+    @pytest.mark.parametrize("n_components", [1, 2])
+    def test_last_step_explainer_runs_once(self, n_components):
+        """With `multi_models=False`, all horizons are explained with a single run on only the required rows."""
+        series = self.series[self.series.columns[:n_components].tolist()]
+        model = self._fit(series=series, multi_models=False)
+        explainer = ShapExplainer(model, test_stationarity=False)
+        n_forecasts = len(explainer.explainer.background)
+        full = explainer.explain()
+
+        shap_cls = type(explainer.explainer.explainer)
+        with patch.object(
+            shap_cls, "__call__", autospec=True, side_effect=shap_cls.__call__
+        ) as mock:
+            explainer.explain()
+            assert mock.call_count == 1
+            assert len(mock.call_args.args[1]) == n_forecasts + self.ocl - 1
+            explainer.explain_single()
+            assert mock.call_count == 2
+            assert len(mock.call_args.args[1]) == self.ocl
+            subset = explainer.explain(horizons=2)
+            assert mock.call_count == 3
+            assert len(mock.call_args.args[1]) == n_forecasts
+
+        for comp in series.columns:
+            np.testing.assert_allclose(
+                subset.get_explanation(2, comp).values(),
+                full.get_explanation(2, comp).values(),
+            )
+
+    @pytest.mark.skipif(
+        not GBM_AVAILABLE, reason="requires gradient boosting libraries"
+    )
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            [
+                (LightGBMModel, {"n_estimators": 5, "verbosity": -1}, "quantile"),
+                (
+                    CatBoostModel,
+                    {"iterations": 5, "depth": 2, "verbose": -1},
+                    "multiquantile",
+                ),
+            ],
+            [True, False],  # multi_models
+            [1, 2],  # n components
+        ),
+    )
+    def test_quantile_models(self, config):
+        (model_cls, kwargs, likelihood), multi_models, n_components = config
+        series = self.series[self.series.columns[:n_components].tolist()]
+        model = self._fit(
+            model_cls,
+            series=series,
+            multi_models=multi_models,
+            lags_future_covariates_stepwise=True,
+            likelihood=likelihood,
+            quantiles=[0.1, 0.5, 0.9],
+            **kwargs,
+        )
+        result = ShapExplainer(model, test_stationarity=False).explain_single()
+        pred = model.predict(
+            self.ocl,
+            future_covariates=self.future_covariates,
+            predict_likelihood_parameters=True,
+        )
+        # predictions sort the quantiles
+        for comp in series.columns:
+            names = [name for name in pred.columns if name.startswith(comp)]
+            actual = [
+                self._reconstruct(result.get_shap_explanation_object(name))
+                for name in names
+            ]
+            np.testing.assert_allclose(
+                np.sort(actual, axis=0), pred[names].values().T, rtol=1e-4, atol=1e-5
+            )
+
+    @pytest.mark.parametrize("multi_models", [True, False])
+    def test_encoders_and_static_covariates(self, multi_models):
+        series = self.series.with_static_covariates(
+            pd.DataFrame({"st0": [0.0, 1.0], "st1": [2.0, 3.0]})
+        )
+        model = LinearRegressionModel(
+            lags=2,
+            lags_future_covariates=[0, 1],
+            lags_future_covariates_stepwise=True,
+            output_chunk_length=self.ocl,
+            multi_models=multi_models,
+            add_encoders={"datetime_attribute": {"future": ["dayofweek", "day"]}},
+        ).fit(series)
+        explainer = ShapExplainer(model, test_stationarity=False)
+        for foreground in [None, series[-20:]]:
+            result = explainer.explain_single(foreground)
+            # without foreground, the encodings from training limit the last forecast that can be explained
+            start = result.get_explanation("y0").start_time()
+            assert foreground is None or start == series.end_time() + series.freq
+            pred = model.predict(
+                self.ocl, series=series.slice(series.start_time(), start - series.freq)
+            )
+            for comp in series.columns:
+                np.testing.assert_allclose(
+                    self._reconstruct(result.get_shap_explanation_object(comp)),
+                    pred[comp].values()[:, 0],
+                )
+
+    @pytest.mark.parametrize("multi_models", [True, False])
+    def test_plots(self, multi_models, mpl_safe_plotting):
+        """The plots use the feature values of the plotted horizon."""
+        model = self._fit(
+            multi_models=multi_models, lags_future_covariates_stepwise=True
+        )
+        explainer = ShapExplainer(model, test_stationarity=False)
+        with patch(
+            "darts.explainability.shap_explainer.shap.summary_plot"
+        ) as summary_plot:
+            shaps = explainer.summary_plot(num_samples=7, target_components="y0")
+        assert summary_plot.call_count == self.ocl
+        for h, call in enumerate(summary_plot.call_args_list, start=1):
+            assert call.kwargs["features"].shape == (7, len(model.lagged_feature_names))
+            assert_array_equal(call.kwargs["features"], shaps[h]["y0"].data)
+        assert not np.array_equal(shaps[1]["y0"].data, shaps[3]["y0"].data)
+
+        explainer.summary_plot(num_samples=7, horizons=3)
+        fplot = explainer.force_plot(horizon=3, target_component="y1")
+        assert isinstance(fplot, shap.plots._force.BaseVisualizer)
 
 
 class TestExplainabilityUtilsInputValidation:
