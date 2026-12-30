@@ -1556,6 +1556,21 @@ class TimeSeries:
 
         If defined, the static covariates are given as a `pandas.DataFrame`. The columns represent the static variables
         and the rows represent the components of the series.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import pandas as pd
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[10., 20.], [25., 20.]]),
+        ...     columns=["north", "south"],
+        ...     static_covariates=pd.DataFrame({"n_stores": [3., 5.]}),
+        ... )
+        >>> sales.static_covariates
+        static_covariates  n_stores
+        north                   3.0
+        south                   5.0
         """
         return self._attrs.get(STATIC_COV_TAG, None)
 
@@ -1565,6 +1580,18 @@ class TimeSeries:
 
         If defined, the hierarchy is given as a dictionary. The keys are the individual components and values are the
         set of parent(s) of these components in the hierarchy.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[30., 10., 20.], [45., 25., 20.]]),
+        ...     columns=["total", "north", "south"],
+        ...     hierarchy={"north": ["total"], "south": ["total"]},
+        ... )
+        >>> sales.hierarchy
+        {'north': ['total'], 'south': ['total']}
         """
         return self._attrs.get(HIERARCHY_TAG, None)
 
@@ -1573,23 +1600,72 @@ class TimeSeries:
         """The metadata of this series.
 
         If defined, the metadata is given as a dictionary.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(np.array([10., 25.]), metadata={"unit": "EUR"})
+        >>> sales.metadata
+        {'unit': 'EUR'}
         """
         return self._attrs.get(METADATA_TAG, None)
 
     @property
     def top_level_component(self) -> str | None:
-        """The top level component name of this series, or `None` if the series has no hierarchy."""
+        """The top level component name of this series, or `None` if the series has no hierarchy.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[30., 10., 20.], [45., 25., 20.]]),
+        ...     columns=["total", "north", "south"],
+        ...     hierarchy={"north": ["total"], "south": ["total"]},
+        ... )
+        >>> sales.top_level_component
+        'total'
+        """
         return self._top_level_component
 
     @property
     def bottom_level_components(self) -> list[str] | None:
-        """The bottom level component names of this series, or `None` if the series has no hierarchy."""
+        """The bottom level component names of this series, or `None` if the series has no hierarchy.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[30., 10., 20.], [45., 25., 20.]]),
+        ...     columns=["total", "north", "south"],
+        ...     hierarchy={"north": ["total"], "south": ["total"]},
+        ... )
+        >>> sales.bottom_level_components
+        ['north', 'south']
+        """
         return self._bottom_level_components
 
     @property
     def top_level_series(self) -> Self | None:
         """The univariate series containing the single top-level component of this series, or `None` if the series has
         no hierarchy.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> sales = TimeSeries.from_values(
+        ...     np.array([[30., 10., 20.], [45., 25., 20.]]),
+        ...     columns=["total", "north", "south"],
+        ...     hierarchy={"north": ["total"], "south": ["total"]},
+        ... )
+        >>> sales.top_level_series.components.tolist()
+        ['total']
+        >>> sales.top_level_series.values()
+        array([[30.],
+               [45.]])
         """
         return self[self.top_level_component] if self.has_hierarchy else None
 
