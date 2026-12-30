@@ -25,6 +25,10 @@ output chunk arguments as ``SKLearnModel``:
 deterministic series. Each row corresponds to one forecast, and ``times`` holds the first time step after the input
 window of each row (the first predicted step when ``output_chunk_shift=0``).
 
+The features are stored as :class:`~darts.utils.data.tabularization.data.LaggedFeatures` (``features``). With
+step-wise future covariates lags (``lags_future_covariates_stepwise``), they depend on the predicted step in the
+output chunk: use ``get_features(horizon)`` instead of ``X``.
+
 Examples
 --------
 Training data with target lags and future covariates:
@@ -66,11 +70,16 @@ Multiple series and component-specific lags (``'default_lags'`` applies to all c
 ['b_target_lag-3', 'b_target_lag-2', 'a_target_lag-1']
 """
 
-from darts.utils.data.tabularization.data import LaggedInferenceData, LaggedTrainingData
+from darts.utils.data.tabularization.data import (
+    LaggedFeatures,
+    LaggedInferenceData,
+    LaggedTrainingData,
+)
 from darts.utils.data.tabularization.tabularizer import Tabularizer
 
 __all__ = [
     "Tabularizer",
     "LaggedTrainingData",
     "LaggedInferenceData",
+    "LaggedFeatures",
 ]

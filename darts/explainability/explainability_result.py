@@ -453,8 +453,8 @@ class ShapSingleExplainabilityResult(ComponentBasedExplainabilityResult):
 
     - :func:`get_explanation() <get_explanation>`: SHAP values for a given component in multivariate ``TimeSeries``
       format.
-    - :func:`get_feature_values() <get_feature_values>`: input feature values for a given component in
-      single-timestamp multivariate ``TimeSeries`` format.
+    - :func:`get_feature_values() <get_feature_values>`: input feature values for a given component in multivariate
+      ``TimeSeries`` format.
     - :func:`get_shap_explanation_object() <get_shap_explanation_object>`: ``shap.Explanation`` object for a given
       component.
 
@@ -520,6 +520,10 @@ class ShapSingleExplainabilityResult(ComponentBasedExplainabilityResult):
         forecasts. The time index contains only one timestamp, which is the first forecasted timestamp in the future.
         The values of the ``TimeSeries`` are the feature values used by the model to produce the forecast starting
         at that timestamp.
+
+        If the feature values depend on the horizon (``SKLearnModel`` with step-wise future covariates lags or
+        ``multi_models=False``), the time index contains all forecasted timestamps instead, and the values are the
+        feature values used by the model to forecast each of them.
 
         Parameters
         ----------

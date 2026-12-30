@@ -10,11 +10,13 @@ import pandas as pd
 import shap
 import sklearn
 
+from darts import TimeSeries
 from darts.explainability.shap_adapters.shap_adapter import (
     MIN_BACKGROUND_SAMPLE,
-    DartsShapExplanation,
     ShapAdapter,
+    ShapInput,
     SHAPMethod,
+    _ExplainerOutput,
 )
 from darts.logging import get_logger, raise_log
 from darts.models.forecasting.sklearn_model import SKLearnModel
@@ -22,6 +24,7 @@ from darts.typing import TimeSeriesLike
 from darts.utils.data.tabularization.utils import FUTURE_COV, PAST_COV
 from darts.utils.likelihood_models.sklearn import QuantileRegression
 from darts.utils.multioutput import MultiOutputMixin
+from darts.utils.ts_utils import series2seq
 
 logger = get_logger(__name__)
 
@@ -32,6 +35,8 @@ class SKLearnShapAdapter(ShapAdapter):
         # Gradient boosting models
         "LGBMRegressor": SHAPMethod.TREE,
         "CatBoostRegressor": SHAPMethod.TREE,
+        # `CatBoostModel` wraps `CatBoostRegressor` to build the validation `Pool` when fitting
+        "_CatBoostRegressorWrapper": SHAPMethod.TREE,
         "XGBRegressor": SHAPMethod.TREE,
         "GradientBoostingRegressor": SHAPMethod.TREE,
         "HistGradientBoostingRegressor": SHAPMethod.TREE,
@@ -74,7 +79,7 @@ class SKLearnShapAdapter(ShapAdapter):
     def _build_explainer(
         self,
         model: SKLearnModel,
-        background_arr: np.ndarray,
+        background: ShapInput,
         shap_method: SHAPMethod,
         **kwargs,
     ) -> shap.Explainer | dict[int, dict[int, shap.Explainer]]:
@@ -83,13 +88,14 @@ class SKLearnShapAdapter(ShapAdapter):
             # native multioutput -> single explainer
             return self._build_explainer_sklearn(
                 model_sklearn=estimator,
-                background_arr=background_arr,
+                background_arr=background.horizon(0),
                 shap_method=shap_method,
                 **kwargs,
             )
 
         # per-estimator explainers (MultiOutputMixin): one explainer per horizon and likelihood component. Components
-        # of the same target can share an estimator (e.g. all parameters of a gaussian), which is only built once
+        # of the same target (e.g. all parameters of a gaussian) and horizons (with `multi_models=False`) can share an
+        # estimator, for which the explainer is only built once
         likelihood = model.likelihood
         n_params = likelihood.num_parameters if likelihood is not None else 1
         is_quantile_regression = type(likelihood) is QuantileRegression
@@ -97,6 +103,7 @@ class SKLearnShapAdapter(ShapAdapter):
         built: dict[int, shap.Explainer] = {}
         for i in range(self.n):
             explainers[i] = {}
+            background_arr = background.horizon(i)
             for t_idx in range(self.n_targets_likelihood):
                 target_dim, param_idx = divmod(t_idx, n_params)
                 sklearn_estimator = model.get_estimator(
@@ -116,71 +123,41 @@ class SKLearnShapAdapter(ShapAdapter):
                 explainers[i][t_idx] = built[id(sklearn_estimator)]
         return explainers
 
-    def shap_explanations(
-        self,
-        foreground_arr: np.ndarray,
-        foreground_times: pd.Index,
-        horizons: Sequence[int],
-        target_components: Sequence[str],
-        **kwargs,
-    ) -> dict[int, dict[str, DartsShapExplanation]]:
+    def _get_explainer_output(self, horizon: int, t_idx: int) -> _ExplainerOutput:
+        strategy = self.model.tabularizer.strategy
         if not isinstance(self.explainer, dict):
-            # native multioutput models are explained by the base adapter
-            return super().shap_explanations(
-                foreground_arr=foreground_arr,
-                foreground_times=foreground_times,
-                horizons=horizons,
-                target_components=target_components,
-                **kwargs,
+            # native multioutput
+            return _ExplainerOutput(
+                explainer=self.explainer,
+                index=strategy.estimator_index(
+                    horizon=horizon,
+                    component=t_idx,
+                    n_components=self.n_targets_likelihood,
+                ),
+                n_outputs=strategy.pred_dim * self.n_targets_likelihood,
             )
 
-        # an explainer is run once, even if it is shared by several horizons (e.g. recursive models) or components
-        explained: dict[int, shap.Explanation] = {}
-        explanations = {}
-        for h in horizons:
-            tmp_n = {}
-            for t_idx, t in enumerate(self.target_components_likelihood):
-                if t not in target_components:
-                    continue
-                explainer = self.explainer[h - 1][t_idx]
-                if id(explainer) not in explained:
-                    explained[id(explainer)] = explainer(foreground_arr, **kwargs)
-                explanation = explained[id(explainer)]
-                values, base_values = self._likelihood_output(explanation, t_idx)
-                tmp_n[t] = DartsShapExplanation(
-                    values=values,
-                    data=explanation.data,
-                    base_values=base_values.ravel(),
-                    feature_names=self.feature_names,
-                    time_index=foreground_times,
-                )
-            explanations[h] = tmp_n
-        return explanations
-
-    def _likelihood_output(
-        self, explanation: shap.Explanation, t_idx: int
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Returns the SHAP values and base values of likelihood component ``t_idx`` from the explanation of its
-        estimator."""
+        # quantile regression uses one estimator per quantile; for all other likelihoods, the estimator natively
+        # outputs all parameters of its target component
         likelihood = self.model.likelihood
-        n_params = likelihood.num_parameters if likelihood is not None else 1
-        values, base_values = explanation.values, explanation.base_values
-        # quantile regression estimators (one per quantile) and single-parameter estimators have a single output
-        if n_params == 1 or type(likelihood) is QuantileRegression:
-            return values, base_values
+        n_outputs = (
+            1
+            if likelihood is None or type(likelihood) is QuantileRegression
+            else likelihood.num_parameters
+        )
+        return _ExplainerOutput(
+            explainer=self.explainer[horizon][t_idx],
+            index=t_idx % n_outputs,
+            n_outputs=n_outputs,
+        )
 
-        # the estimator natively outputs all `n_params` parameters of its target component:
-        # `values`: (E, F, n_params); `base_values`: (E, n_params)
-        if values.ndim != 3 or values.shape[-1] != n_params:
-            raise_log(
-                ValueError(
-                    "The SHAP explainer did not return one set of values per likelihood parameter: expected "
-                    f"{n_params} parameters per target component, but got values of shape {values.shape}. Use "
-                    "`shap_method='permutation'` to explain all likelihood parameters."
-                )
-            )
-        param_idx = t_idx % n_params
-        return values[:, :, param_idx], base_values[:, param_idx]
+    @property
+    def has_horizon_dependent_features(self) -> bool:
+        tabularizer = self.model.tabularizer
+        return (
+            tabularizer.has_stepwise_future_lags
+            or tabularizer.strategy.feature_row_offset(0) > 0
+        )
 
     def _build_explainer_sklearn(
         self,
@@ -228,7 +205,7 @@ class SKLearnShapAdapter(ShapAdapter):
         future_covariates: TimeSeriesLike | None,
         n_samples: int | None = None,
         input_type: str = "background",
-    ) -> tuple[np.ndarray, pd.Index]:
+    ) -> ShapInput:
         # use the fitted model's config as is: re-resolving it against the input series
         # would change the model's state
         tabularizer = self.model.tabularizer
@@ -243,25 +220,54 @@ class SKLearnShapAdapter(ShapAdapter):
             check_inputs=True,
             is_training=False,
         )
-        indexes = data.times
-        # Remove sample axis:
-        X = data.X[:, :, 0]
-
-        if input_type == "background" and len(X) <= MIN_BACKGROUND_SAMPLE:
+        times, rows = self._get_forecasts(series2seq(series), data.times)
+        if not len(times):
+            raise_log(
+                ValueError(
+                    f"The {input_type} series are too short to create at least one forecast to explain."
+                )
+            )
+        if input_type == "background" and len(times) <= MIN_BACKGROUND_SAMPLE:
             raise_log(
                 ValueError(
                     "The number of samples in the background dataset is too small to compute SHAP values."
                 )
             )
 
-        index_complete = indexes[0]
-        for index_i in indexes[1:]:
-            index_complete = index_complete.append(index_i)
+        # remove the sample axis
+        shap_input = ShapInput(data.features.take_sample(0), times=times, rows=rows)
+        if n_samples and n_samples < len(shap_input):
+            shap_input = shap_input.take(
+                sklearn.utils.shuffle(
+                    np.arange(len(shap_input)), n_samples=n_samples, random_state=0
+                )
+            )
+        return shap_input
 
-        if n_samples:
-            X, index_complete = _sample_arrays(X, index_complete, n_samples=n_samples)
+    def _get_forecasts(
+        self, series: Sequence[TimeSeries], row_times: Sequence[pd.Index]
+    ) -> tuple[pd.Index, np.ndarray | None]:
+        """The start times and feature rows (see :class:`ShapInput`) of all forecasts, from the times (one index per
+        series) of the feature rows."""
+        strategy = self.model.tabularizer.strategy
+        offsets = np.array([strategy.feature_row_offset(h) for h in range(self.n)])
+        max_offset = offsets.max()
 
-        return X, index_complete
+        rows = None
+        if max_offset > 0:
+            # some horizons read earlier rows, which must come from the same series; the first rows of each series
+            # do not have enough history to start a forecast
+            starts, n_rows = [], 0
+            for series_i, times_i in zip(series, row_times):
+                starts.append(np.arange(n_rows + max_offset, n_rows + len(times_i)))
+                n_rows += len(times_i)
+            rows = np.concatenate(starts)[:, np.newaxis] - offsets
+            row_times = [times_i[max_offset:] for times_i in row_times]
+
+        times = row_times[0]
+        for times_i in row_times[1:]:
+            times = times.append(times_i)
+        return times, rows
 
     def _build_feature_names(self) -> list[str]:
         return self.model.lagged_feature_names
@@ -301,33 +307,3 @@ class SKLearnShapAdapter(ShapAdapter):
                     f"`SKLearnModel` are supported."
                 )
             )
-
-        if not model.multi_models:
-            raise_log(
-                ValueError(
-                    "Invalid `multi_models` value `False`. Currently, "
-                    "ShapExplainer only supports SKLearnModels "
-                    "with `multi_models=True`."
-                )
-            )
-
-
-def _sample_arrays(*arrays, n_samples: int | None = None):
-    """Shuffle arrays in a consistent way.
-
-    Parameters
-    ----------
-    *arrays
-        Sequence of indexable data-structures.
-    n_samples
-        Number of samples to generate. If left to None the arrays are returned as is.
-        If smaller than the length of the first array, returns a subsample of size `n_samples` per array.
-    """
-
-    if n_samples is None:
-        return arrays
-
-    over_count = n_samples >= arrays[0].shape[0]
-    if over_count:
-        return arrays
-    return sklearn.utils.shuffle(*arrays, n_samples=n_samples, random_state=0)

@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from darts import TimeSeries
-from darts.utils.data.tabularization import Tabularizer
+from darts.utils.data.tabularization import LaggedFeatures, Tabularizer
 from darts.utils.data.tabularization.tabularization import (
     _create_lagged_data_autoregression,
 )
@@ -31,8 +31,9 @@ class TestCreateLaggedDataAutoregression:
         )
 
         expected = np.array([[values[lag - shift, 0] for lag in [-3, -2, -1]]])
-        assert isinstance(actual, np.ndarray)
-        np.testing.assert_array_equal(actual, expected)
+        assert isinstance(actual, LaggedFeatures)
+        assert not actual.has_stepwise
+        np.testing.assert_array_equal(actual.base, expected)
 
     def test_autoregression_component_specific_lags(self):
         n = 12
@@ -61,7 +62,7 @@ class TestCreateLaggedDataAutoregression:
                 values[-1, 0],
             ]
         ])
-        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(actual.base, expected)
 
     def test_autoregression_adds_static_covariates(self):
         n = 48
@@ -85,6 +86,6 @@ class TestCreateLaggedDataAutoregression:
             num_samples=1,
         )
 
-        assert actual.shape == (1, 2 * 3 + 2)
-        np.testing.assert_array_equal(actual[:, -2], np.zeros(1))
-        np.testing.assert_array_equal(actual[:, -1], np.ones(1))
+        assert actual.base.shape == (1, 2 * 3 + 2)
+        np.testing.assert_array_equal(actual.base[:, -2], np.zeros(1))
+        np.testing.assert_array_equal(actual.base[:, -1], np.ones(1))

@@ -37,6 +37,16 @@ Depending on the model and training data, features can include:
       ``"global_components"`` if they are global.
 
 .. note::
+    For some ``SKLearnModel``, the position of a lag depends on the explained horizon. The feature names are the same
+    for all horizons (identical to ``model.lagged_feature_names``), but the feature values and SHAP values always refer
+    to the values that the model used to predict that horizon:
+
+    - with step-wise future covariates lags (``lags_future_covariates_stepwise``) and ``multi_models=True``, the
+      step-wise lag ``idx`` is relative to the explained horizon instead of the first predicted step.
+    - with ``multi_models=False``, the model was trained to predict the last step in the output chunk. For the
+      ``k``-th step before the last one, all lags are shifted ``k`` steps into the past.
+
+.. note::
    SHAP uses a feature-independence assumption. Indirect effects between features are not captured.
 
 :class:`ShapExplainer` provides the following methods for explaining multiple forecasts in batches:
@@ -359,7 +369,7 @@ class ShapExplainer(_ForecastingModelExplainer):
             if foreground_future_covariates:
                 foreground_future_cov_ts = foreground_future_covariates[idx]
 
-            foreground_arr, foreground_times = self.explainer.create_shap_input(
+            foreground = self.explainer.create_shap_input(
                 series=foreground_ts,
                 past_covariates=foreground_past_cov_ts,
                 future_covariates=foreground_future_cov_ts,
@@ -368,8 +378,7 @@ class ShapExplainer(_ForecastingModelExplainer):
             )
 
             shap_ = self.explainer.shap_explanations(
-                foreground_arr=foreground_arr,
-                foreground_times=foreground_times,
+                foreground=foreground,
                 horizons=horizons,
                 target_components=target_names,
                 **kwargs,
@@ -526,7 +535,7 @@ class ShapExplainer(_ForecastingModelExplainer):
         )
         _, target_names = self._process_horizons_and_targets(None, target_components)
 
-        foreground_arr, foreground_times = self.explainer.create_shap_input(
+        foreground = self.explainer.create_shap_input(
             series=foreground_series_,
             past_covariates=foreground_past_covariates_,
             future_covariates=foreground_future_covariates_,
@@ -536,13 +545,16 @@ class ShapExplainer(_ForecastingModelExplainer):
 
         # explain only the last forecasted timestamp
         shap_ = self.explainer.shap_explanations_single(
-            foreground_arr=foreground_arr,
-            foreground_times=foreground_times,
+            foreground=foreground,
             target_components=target_names,
             **kwargs,
         )
 
         freq = foreground_series_[0].freq
+        # one row of feature values is enough if all horizons use the same
+        n_feature_rows = (
+            self.explainer.n if self.explainer.has_horizon_dependent_features else 1
+        )
         shap_values_dict = {}
         feature_values_dict = {}
         shap_explanation_object_dict = {}
@@ -560,9 +572,9 @@ class ShapExplainer(_ForecastingModelExplainer):
                 times=generate_index(
                     start=shap_[t].time_index[0],
                     freq=freq,
-                    length=1,
+                    length=n_feature_rows,
                 ),
-                values=shap_[t].data[:1],
+                values=shap_[t].data[:n_feature_rows],
                 components=shap_[t].feature_names,
             )
             shap_explanation_object_dict[t] = shap_[t]
@@ -643,7 +655,7 @@ class ShapExplainer(_ForecastingModelExplainer):
             horizons, target_components
         )
 
-        foreground_arr, foreground_times = self.explainer.create_shap_input(
+        foreground = self.explainer.create_shap_input(
             series=foreground_series_,
             past_covariates=foreground_past_covariates_,
             future_covariates=foreground_future_covariates_,
@@ -652,8 +664,7 @@ class ShapExplainer(_ForecastingModelExplainer):
         )
 
         shaps_ = self.explainer.shap_explanations(
-            foreground_arr=foreground_arr,
-            foreground_times=foreground_times,
+            foreground=foreground,
             horizons=horizons,
             target_components=target_components,
             **kwargs,
@@ -666,7 +677,7 @@ class ShapExplainer(_ForecastingModelExplainer):
                 )
                 shap.summary_plot(
                     shap_values=shaps_[h][t],
-                    features=foreground_arr,
+                    features=shaps_[h][t].data,
                     plot_type=plot_type,
                     **(plot_kwargs or {}),
                 )
@@ -745,7 +756,7 @@ class ShapExplainer(_ForecastingModelExplainer):
         )
         horizon, target_component = horizons[0], target_components[0]
 
-        foreground_arr, foreground_times = self.explainer.create_shap_input(
+        foreground = self.explainer.create_shap_input(
             series=foreground_series_,
             past_covariates=foreground_past_covariates_,
             future_covariates=foreground_future_covariates_,
@@ -754,8 +765,7 @@ class ShapExplainer(_ForecastingModelExplainer):
         )
 
         shap_ = self.explainer.shap_explanations(
-            foreground_arr=foreground_arr,
-            foreground_times=foreground_times,
+            foreground=foreground,
             horizons=[horizon],
             target_components=[target_component],
             **kwargs,
@@ -763,7 +773,7 @@ class ShapExplainer(_ForecastingModelExplainer):
 
         return shap.force_plot(
             base_value=shap_[horizon][target_component],
-            features=foreground_arr,
+            features=shap_[horizon][target_component].data,
             out_names=target_component,
             **(plot_kwargs or {}),
         )

@@ -64,6 +64,27 @@ class OutputChunkStrategy(ABC):
         self.feature_lag_offset = feature_lag_offset
         self.name = name
 
+    @property
+    @abstractmethod
+    def estimator_horizons(self) -> range:
+        """The steps in the output chunk that the estimators are trained to predict.
+
+        Step-wise future covariates lags are relative to these steps: the features of the estimators for step
+        ``h`` read the step-wise components ``h`` steps after the first step of the output chunk.
+        """
+
+    @abstractmethod
+    def feature_row_offset(self, horizon: int) -> int:
+        """How many rows before the row of a forecast's start time the features to predict ``horizon`` are located.
+
+        Assumes consecutive feature rows (one per time step).
+
+        Parameters
+        ----------
+        horizon
+            The index of the forecasting point within ``output_chunk_length``.
+        """
+
     def estimator_index(
         self,
         horizon: int,
@@ -181,6 +202,14 @@ class DirectOutputStrategy(OutputChunkStrategy):
             name="direct",
         )
 
+    @property
+    def estimator_horizons(self) -> range:
+        return range(self.output_chunk_length)
+
+    def feature_row_offset(self, horizon: int) -> int:
+        self._validate_horizon(horizon)
+        return 0
+
     def _estimator_index(
         self,
         horizon: int,
@@ -217,6 +246,14 @@ class LastStepOutputStrategy(OutputChunkStrategy):
             feature_lag_offset=output_chunk_length - 1,
             name="last_step",
         )
+
+    @property
+    def estimator_horizons(self) -> range:
+        return range(self.output_chunk_length - 1, self.output_chunk_length)
+
+    def feature_row_offset(self, horizon: int) -> int:
+        self._validate_horizon(horizon)
+        return self.output_chunk_length - 1 - horizon
 
     def _estimator_index(
         self,
