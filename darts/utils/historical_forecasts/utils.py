@@ -23,7 +23,7 @@ from darts.dataprocessing.transformers import (
 from darts.logging import get_logger, raise_log
 from darts.timeseries import TimeSeries, slice_intersect
 from darts.typing import Frequency, TimeIndex, TimeSeriesLike, TimeStamp
-from darts.utils.data.tabularization.utils import TARGET
+from darts.utils.data.tabularization.utils import FUTURE_COV, TARGET
 from darts.utils.ts_utils import (
     SeriesType,
     get_series_seq_type,
@@ -510,7 +510,7 @@ def _historical_forecasts_sanitize_kwargs(
     """Convert kwargs to dictionary, check that their content is compatible with called methods."""
     hfc_args = set(inspect.signature(model.historical_forecasts).parameters)
     # replace `forecast_horizon` with `n` and allow some duplicate parameters
-    hfc_args = hfc_args - {"forecast_horizon", "verbose"}
+    hfc_args = hfc_args - {"forecast_horizon", "verbose", "n_jobs"}
     hfc_args = hfc_args.union({"n"})
 
     if fit_kwargs is None:
@@ -1687,3 +1687,74 @@ def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
     from darts.models.forecasting.sklearn_model import SKLearnModel
 
     return isinstance(model, SKLearnModel)
+
+
+def _bind_component_lags(
+    model: ForecastingModel,
+    series: Sequence[TimeSeries],
+    future_covariates: Sequence[TimeSeries] | None,
+    skip_mismatch: bool = False,
+) -> None:
+    """Binds component-specific lags of an untrained model to the components of the series.
+
+    Before that, the extreme lags also include the default lags, even if no component uses them.
+    With `skip_mismatch=True`, lags that do not match the components are left as they are instead of raising an error.
+    """
+    # ensemble and multivariate models wrap other models
+    submodels = getattr(model, "forecasting_models", None)
+    if submodels is None and hasattr(model, "_base_model"):
+        submodels = [model._base_model]
+    if submodels is not None:
+        for submodel in submodels:
+            _bind_component_lags(submodel, series, future_covariates, skip_mismatch)
+        return
+
+    if not _is_sklearn_like(model) or model._fit_called:
+        return
+    encoders = model.initialize_encoders()
+    for kind, series_ in ((TARGET, series), (FUTURE_COV, future_covariates)):
+        lags = model.tabularizer.lags_for(kind)
+        if lags is None or not lags.is_component_specific or series_ is None:
+            continue
+        if kind == TARGET and encoders.encoding_available:
+            # `fit()` uses the declared target lags to set the time span of the encodings
+            continue
+        if kind == FUTURE_COV and encoders.future_encoders:
+            # `fit()` adds the encodings as components to the future covariates
+            continue
+        if skip_mismatch:
+            components = set(get_single_series(series_).components)
+            provided = set(lags.component_lags)
+            if provided - components or (
+                lags.default is None and components - provided
+            ):
+                continue
+        lags.fit(series_)
+
+
+def _get_pred_train_series(
+    series: Sequence[TimeSeries],
+    pred_time: TimeStamp,
+    train_length: int | None,
+    val_length: int,
+) -> tuple[Sequence[TimeSeries], Sequence[TimeSeries]]:
+    """Returns the series available for prediction at `pred_time`, and the ones to train the model on."""
+    # get current prediction input; drop everything after `pred_time`
+    if pred_time <= get_single_series(series).end_time():
+        pred_series = [s.drop_after(pred_time, keep_point=False) for s in series]
+    else:
+        pred_series = series
+
+    # get current training input (already account for potential validation set);
+    if train_length and len(get_single_series(pred_series)) > train_length:
+        # moving training window with potential validation window
+        train_series = [
+            s[-(train_length + val_length) : -val_length or None] for s in pred_series
+        ]
+    elif val_length:
+        # expanding training window with validation window
+        train_series = [s[:-val_length] for s in pred_series]
+    else:
+        # expanding training window
+        train_series = pred_series
+    return pred_series, train_series

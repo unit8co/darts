@@ -23,8 +23,8 @@ import pickle
 import time
 from abc import ABC, ABCMeta, abstractmethod
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
-from itertools import product
+from collections.abc import Callable, Iterable, Sequence
+from itertools import chain, product
 from random import sample
 from typing import Any, BinaryIO, Literal, Self
 
@@ -48,9 +48,11 @@ from darts.utils import _build_tqdm_iterator, _parallel_apply, _with_sanity_chec
 from darts.utils.historical_forecasts.utils import (
     _apply_data_transformers,
     _apply_inverse_data_transformers,
+    _bind_component_lags,
     _convert_data_transformers,
     _extend_series_for_overlap_end,
     _get_historical_forecasts_setup,
+    _get_pred_train_series,
     _historical_forecasts_general_checks,
     _pack_series_in_list,
     _process_historical_forecast_for_backtest,
@@ -712,6 +714,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         predict_kwargs: dict[str, Any] | None = None,
         sample_weight: TimeSeriesLike | str | None = None,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> TimeSeries | list[TimeSeries] | list[list[TimeSeries]]:
         """Generates historical forecasts by simulating predictions at various points in time throughout the history of
         the provided (potentially multiple) `series`. This process involves retrospectively applying the model to
@@ -880,6 +883,16 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             computed per time `series`.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            The number of jobs to run in parallel. The work is split at each re-training, so it has no effect when the
+            (forecasting) model is never re-trained (`retrain=False`, or a pre-trained ensemble model with
+            `train_forecasting_models=False`). Defaults to `1` (sequential). Setting the parameter to `-1` means using
+            all the available processors.
+            Note: For a small amount of data, the parallelisation overhead could end up increasing the total required
+            amount of time. For models that are not deterministic, set the model's `random_state` to an integer to get
+            the same results as with `n_jobs=1`, and use the default process-based `joblib` backend (the random state is
+            not thread-safe). For torch models, do not combine a fixed `model_name` with `save_checkpoints=True`, since
+            all processes would use the same folder.
 
         Returns
         -------
@@ -987,26 +1000,17 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
 
         forecasts_list = [[] for _ in range(len(series))]
         if apply_globally:
-            # for global hfc, we wrap the input in a list to run the inner loop on all series at once;
-            # the progress bar will be on the inner loop
+            # for global hfc, we wrap the input in a list to run the inner loop on all series at once
             series, past_covariates, future_covariates, sample_weight = (
                 _pack_series_in_list(
                     series, past_covariates, future_covariates, sample_weight
                 )
             )
-            outer_iterator = series
-        elif len(series) == 1:
-            # the progress bar will be on the inner loop
-            outer_iterator = series
-        else:
-            # for multiple series and local hfc, the progress bar will be on the outer loop
-            outer_iterator = _build_tqdm_iterator(
-                series, verbose, total=len(series), desc="historical forecasts"
-            )
 
-        # deactivate the warning after displaying it once if show_warnings is True
-        show_predict_warnings = show_warnings
-        for idx, series_ in enumerate(outer_iterator):
+        # collect all forecast steps, and decide which ones require re-training
+        steps = []
+        is_fitted = model._fit_called
+        for idx, series_ in enumerate(series):
             # get input as Sequence[TimeSeries]:
             # - local hfc: sequence will contain only a single TimeSeries
             # - global hfc: sequence will contain all TimeSeries with identical time index
@@ -1069,48 +1073,27 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 freq=stride * series_0.freq,
             )
 
-            if len(series) == 1:
-                # Only use tqdm if there's no outer loop
-                iterator = _build_tqdm_iterator(
-                    historical_forecasts_time_index,
-                    verbose,
-                    total=len(historical_forecasts_time_index),
-                    desc="historical forecasts",
-                )
-            else:
-                iterator = historical_forecasts_time_index
-
-            # iterate and forecast
+            inputs = (
+                idx,
+                series_,
+                past_covariates_,
+                future_covariates_,
+                sample_weight_,
+                train_length_,
+                val_length_,
+            )
             _counter_train = 0
-            for _counter, pred_time in enumerate(iterator):
-                # get current prediction input; drop everything after `pred_time`
-                if pred_time <= series_0.end_time():
-                    pred_series_ = [
-                        s.drop_after(pred_time, keep_point=False) for s in series_
-                    ]
-                else:
-                    pred_series_ = series_
-                pred_series_0 = get_single_series(pred_series_)
-
-                # get current training input (already account for potential validation set);
-                if train_length_ and len(pred_series_0) > train_length_:
-                    # moving training window with potential validation window
-                    train_series_ = [
-                        s[-(train_length_ + val_length_) : -val_length_ or None]
-                        for s in pred_series_
-                    ]
-                elif val_length_:
-                    # expanding training window with validation window
-                    train_series_ = [s[:-val_length_] for s in pred_series_]
-                else:
-                    # expanding training window
-                    train_series_ = pred_series_
-                train_series_0 = get_single_series(train_series_)
-
+            for pred_time in historical_forecasts_time_index:
                 # check if model must be re-trained
                 apply_retrain = False
                 if retrain:
-                    # retrain_func processes the series that would be used for training
+                    # a custom `retrain` function processes the series that would be used for training
+                    train_series_0 = None
+                    if retrain_func is retrain:
+                        _, train_series_ = _get_pred_train_series(
+                            series_, pred_time, train_length_, val_length_
+                        )
+                        train_series_0 = get_single_series(train_series_)
                     apply_retrain = retrain_func(
                         counter=_counter_train,
                         pred_time=pred_time,
@@ -1118,11 +1101,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                         past_covariates=past_covariates_0,
                         future_covariates=future_covariates_0,
                     )
-                    if (
-                        not apply_retrain
-                        and not _counter_train
-                        and not model._fit_called
-                    ):
+                    if not apply_retrain and not _counter_train and not is_fitted:
                         # untrained model was not trained on the first trainable timestamp
                         raise_log(
                             ValueError(
@@ -1133,6 +1112,45 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                             ),
                         )
                     _counter_train += 1
+                    is_fitted = is_fitted or apply_retrain
+                steps.append((inputs, pred_time, apply_retrain))
+
+        # a custom `retrain` function is not needed anymore, and might not be picklable
+        retrain = bool(retrain)
+
+        def _forecast_steps(
+            steps: Iterable[tuple],
+            model: ForecastingModel,
+            data_transformers: dict[str, Pipeline] | None,
+            show_predict_warnings: bool,
+        ) -> list[tuple[int, TimeSeries | list[TimeSeries]]]:
+            forecasts = []
+            for inputs, pred_time, apply_retrain in steps:
+                (
+                    idx,
+                    series_,
+                    past_covariates_,
+                    future_covariates_,
+                    sample_weight_,
+                    train_length_,
+                    val_length_,
+                ) = inputs
+                pred_series_, train_series_ = _get_pred_train_series(
+                    series_, pred_time, train_length_, val_length_
+                )
+
+                if apply_retrain:
+                    # get a new instance of the model
+                    model = model.untrained_model()
+                    if data_transformers:
+                        # transformers usually keep the components, so that their final lags are already known here
+                        _bind_component_lags(
+                            model,
+                            train_series_,
+                            future_covariates_,
+                            skip_mismatch=True,
+                        )
+                max_future_cov_lag = model.extreme_lags[5]
 
                 # apply data transformers; only fit transformers if it is a retraining iteration (`apply_retrain=True`)
                 # when `retrain=False`, transformers were already applied to all the series at the beginning
@@ -1148,7 +1166,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                         past_covariates=past_covariates_,
                         future_covariates=future_covariates_,
                         data_transformers=data_transformers,
-                        max_future_cov_lag=model.extreme_lags[5],
+                        max_future_cov_lag=max_future_cov_lag,
                         fit_transformers=apply_retrain,
                     )
                 else:
@@ -1157,6 +1175,29 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                     past_covariates_tf = past_covariates_
                     future_covariates_tf = future_covariates_
                 sample_weight_tf = sample_weight_
+
+                if apply_retrain:
+                    # some declared lags might not be used by any component of the transformed series
+                    _bind_component_lags(model, train_series_tf, future_covariates_tf)
+                    if (
+                        data_transformers
+                        and data_transformers.get("future_covariates") is not None
+                        and model.extreme_lags[5] != max_future_cov_lag
+                    ):
+                        # fit the transformer again, only up to the last future step that the model uses
+                        *_, future_covariates_tf = _apply_data_transformers(
+                            series=train_series_,
+                            pred_series=None,
+                            past_covariates=None,
+                            future_covariates=future_covariates_,
+                            data_transformers={
+                                "future_covariates": data_transformers[
+                                    "future_covariates"
+                                ]
+                            },
+                            max_future_cov_lag=model.extreme_lags[5],
+                            fit_transformers=True,
+                        )
 
                 # get current validation input from transformed series;
                 if apply_retrain and val_length_:
@@ -1171,7 +1212,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                 # for regression models with lags=None, lags_past_covariates=None and min(lags_future_covariates)>=0,
                 # the first predictable timestamp is the first timestamp of the series, a dummy ts must be created
                 # to support `predict()`
-                if len(pred_series_0) == 0:
+                if len(get_single_series(pred_series_)) == 0:
                     pred_series_tf = [
                         ps.with_times_and_values(
                             times=generate_index(
@@ -1198,8 +1239,6 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                         sample_weight_tf = get_single_series(sample_weight_tf)
 
                 if apply_retrain:
-                    # fit a new instance of the model
-                    model = model.untrained_model()
                     model._fit_wrapper(
                         series=train_series_tf,
                         past_covariates=past_covariates_tf,
@@ -1238,11 +1277,60 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
 
                 show_predict_warnings = False
 
-                if not apply_globally:
-                    forecasts_list[idx].append(forecast)
-                else:
-                    for s_idx, fc in enumerate(forecast):
-                        forecasts_list[s_idx].append(fc)
+                forecasts.append((idx, forecast))
+            return forecasts
+
+        if not getattr(model, "train_forecasting_models", True):
+            # pre-trained ensemble models need their fitted forecasting models for all steps (see comment below)
+            n_jobs = 1
+
+        # a forecast without re-training needs the model from the last re-training. So each block starts with a
+        # re-training (except maybe the first one), and the blocks are independent of each other
+        blocks = []
+        for step in steps:
+            if not blocks or (n_jobs != 1 and step[-1]):
+                blocks.append([])
+            blocks[-1].append(step)
+
+        blocks_out = []
+        if len(blocks) == 1 or not blocks[0][0][-1]:
+            # a fitted model must stay in this process, since torch models lose their network when they are pickled
+            block = blocks.pop(0)
+            iterator = _build_tqdm_iterator(
+                block,
+                verbose and not blocks,
+                total=len(block),
+                desc="historical forecasts",
+            )
+            blocks_out.append(
+                _forecast_steps(iterator, model, data_transformers, show_warnings)
+            )
+            show_warnings = False
+        if blocks:
+            untrained_model = model.untrained_model()
+            iterator = _build_tqdm_iterator(
+                (
+                    (
+                        block,
+                        untrained_model,
+                        # each block fits its own transformers
+                        copy.deepcopy(data_transformers),
+                        show_warnings and block_idx == 0,
+                    )
+                    for block_idx, block in enumerate(blocks)
+                ),
+                verbose,
+                total=len(blocks),
+                desc="historical forecasts",
+            )
+            blocks_out += _parallel_apply(iterator, _forecast_steps, n_jobs, (), {})
+
+        for idx, forecast in chain.from_iterable(blocks_out):
+            if not apply_globally:
+                forecasts_list[idx].append(forecast)
+            else:
+                for s_idx, fc in enumerate(forecast):
+                    forecasts_list[s_idx].append(fc)
 
         forecasts = []
         if last_points_only:
@@ -1298,6 +1386,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         predict_kwargs: dict[str, Any] | None = None,
         sample_weight: TimeSeriesLike | str | None = None,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> float | np.ndarray | list[float] | list[np.ndarray]:
         r"""Compute error values that the model produced for historical forecasts on (potentially multiple) `series`.
 
@@ -1472,6 +1561,18 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             computed per time `series`.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            The number of jobs to run in parallel. The work is split at each re-training, so it has no effect when the
+            (forecasting) model is never re-trained (`retrain=False`, or a pre-trained ensemble model with
+            `train_forecasting_models=False`). Defaults to `1` (sequential). Setting the parameter to `-1` means using
+            all the available processors.
+            Note: For a small amount of data, the parallelisation overhead could end up increasing the total required
+            amount of time. For models that are not deterministic, set the model's `random_state` to an integer to get
+            the same results as with `n_jobs=1`, and use the default process-based `joblib` backend (the random state is
+            not thread-safe). For torch models, do not combine a fixed `model_name` with `save_checkpoints=True`, since
+            all processes would use the same folder.
+            This only applies to the historical forecasts, and is ignored if `historical_forecasts` is given. To
+            compute the metrics in parallel, use `metric_kwargs={'n_jobs': ...}`.
 
         Returns
         -------
@@ -1541,6 +1642,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             predict_kwargs=predict_kwargs,
             sample_weight=sample_weight,
             random_state=random_state,
+            n_jobs=n_jobs,
         )
 
         # remember input series type
@@ -2136,6 +2238,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         sample_weight: TimeSeriesLike | str | None = None,
         values_only: bool = False,
         random_state: int | None = None,
+        n_jobs: int = 1,
     ) -> TimeSeries | list[TimeSeries] | list[list[TimeSeries]]:
         """Compute the residuals that the model produced for historical forecasts on (potentially multiple) `series`.
 
@@ -2313,6 +2416,18 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             Whether to return the residuals as `np.ndarray`. If `False`, returns residuals as `TimeSeries`.
         random_state
             Controls the randomness of probabilistic predictions.
+        n_jobs
+            The number of jobs to run in parallel. The work is split at each re-training, so it has no effect when the
+            (forecasting) model is never re-trained (`retrain=False`, or a pre-trained ensemble model with
+            `train_forecasting_models=False`). Defaults to `1` (sequential). Setting the parameter to `-1` means using
+            all the available processors.
+            Note: For a small amount of data, the parallelisation overhead could end up increasing the total required
+            amount of time. For models that are not deterministic, set the model's `random_state` to an integer to get
+            the same results as with `n_jobs=1`, and use the default process-based `joblib` backend (the random state is
+            not thread-safe). For torch models, do not combine a fixed `model_name` with `save_checkpoints=True`, since
+            all processes would use the same folder.
+            This only applies to the historical forecasts, and is ignored if `historical_forecasts` is given. To
+            compute the metrics in parallel, use `metric_kwargs={'n_jobs': ...}`.
 
         Returns
         -------
@@ -2356,6 +2471,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             overlap_end=overlap_end,
             sample_weight=sample_weight,
             random_state=random_state,
+            n_jobs=n_jobs,
         )
 
         # remember input series type

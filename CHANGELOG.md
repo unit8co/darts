@@ -11,6 +11,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Improved**
 
+- Added parameter `n_jobs` to `historical_forecasts()`, `backtest()` and `residuals()` of all forecasting models to run them in parallel when the model is re-trained (`retrain != False`). [#3473](https://github.com/unit8co/darts/pull/3473) by [Abdullah Naeem](https://github.com/anganger).
 - Added support for additional statsmodels' `ARIMA` arguments (e.g. `enforce_stationarity`, `enforce_invertibility`, ...) to `ARIMA` as keyword arguments. Unknown arguments and arguments set by Darts raise a `ValueError`. [#3439](https://github.com/unit8co/darts/pull/3439) by [Yuyao Wang](https://github.com/olivia3395).
 - Improvements to `SKLearnModel` :
   - Added `lags_future_covariates_stepwise` to all `SKLearnModel`s which enables horizon-relative future covariates lags. Meaning that each per-horizon estimator reads only lagged future covariate relative to the step it forecasts. For example `lags_future_covariates=[0]` with `lags_future_covariates_stepwise=True` gives each horizon estimator only the holiday value of its own step. For more information, read the [regression model example](https://unit8co.github.io/darts/examples/20-SKLearnModel-examples.html#Step-wise-future-covariates-lags). [#3213](https://github.com/unit8co/darts/pull/3213) by [JuanCruzC97](https://github.com/JuanCruzC97) and [Dennis Bader](https://github.com/dennisbader).
@@ -56,6 +57,7 @@ but cannot always guarantee backwards compatibility. Changes that may **break co
 
 **Fixed**
 
+- Fixed `historical_forecasts()` with `retrain != False` on multiple series, where the model trained on one series could change the start and number of forecasts for the next series (e.g. `GlobalNaiveDrift` with `train_length`). [#3473](https://github.com/unit8co/darts/pull/3473) by [Abdullah Naeem](https://github.com/anganger).
 - Fixed saving and loading fitted `CatBoostClassifierModel` instances, which failed with a `PicklingError`. [#3421](https://github.com/unit8co/darts/pull/3421) by [Ooi Pin Jun](https://github.com/pinjun99).
 - Fixed `TimeSeries.window_transform()` shifting the rolling window twice with `mode="rolling"`, `closed="neither"` and `include_current=False`, which dropped the most recent past value. [#3413](https://github.com/unit8co/darts/pull/3413) by [Dennis Bader](https://github.com/dennisbader).
 - Fixed `NegativeBinomialLikelihood` producing NaN training loss or raising a `ValueError` on invalid distribution parameters when softplus underflowed `mu` and `alpha` to zero for very negative network outputs, e.g. when fitting torch models on unscaled count data. [#3322](https://github.com/unit8co/darts/pull/3322) by [hskl18](https://github.com/hskl18).
