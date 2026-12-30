@@ -62,13 +62,31 @@ class _EvalSetPoolMixin:
     dictionaries of `Pool` keyword arguments and only converted to `Pool` objects where the model is fitted.
     """
 
-    # `verbose` is explicit: the multi-output wrapper only forwards it if the signature of `fit()` declares it
-    def fit(self, X, y=None, *args, eval_set=None, verbose=None, **kwargs):
+    # `verbose` and `sample_weight` are explicit: the multi-output wrapper only forwards `verbose` if the signature of
+    # `fit()` declares it, and only detects sample weight support if `fit()` declares `sample_weight`
+    def fit(
+        self,
+        X,
+        y=None,
+        *args,
+        sample_weight=None,
+        eval_set=None,
+        verbose=None,
+        **kwargs,
+    ):
         if isinstance(eval_set, list):
             eval_set = [
                 spec if isinstance(spec, Pool) else Pool(**spec) for spec in eval_set
             ]
-        return super().fit(X, y, *args, eval_set=eval_set, verbose=verbose, **kwargs)
+        return super().fit(
+            X,
+            y,
+            *args,
+            sample_weight=sample_weight,
+            eval_set=eval_set,
+            verbose=verbose,
+            **kwargs,
+        )
 
 
 class _CatBoostRegressorWrapper(_EvalSetPoolMixin, CatBoostRegressor):

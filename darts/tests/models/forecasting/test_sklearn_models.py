@@ -4202,9 +4202,15 @@ class TestSKLearnModels:
                 assert model_cat_indices == expected_cat_indices
 
                 # all evals set have correct cat feature indices
+                # eval sets are passed as `Pool` keyword arguments (dicts) when the patched `fit` bypasses
+                # the `Pool` creation in `_EvalSetPoolMixin.fit()`
+                from catboost import Pool
+
                 eval_set_indices = [
-                    pool.get_cat_feature_indices()
-                    for pool in intercepted_args["kwargs"][eval_set_param_name]
+                    Pool(**spec).get_cat_feature_indices()
+                    if isinstance(spec, dict)
+                    else spec.get_cat_feature_indices()
+                    for spec in intercepted_args["kwargs"][eval_set_param_name]
                 ]
                 assert np.array([
                     indices == model_cat_indices for indices in eval_set_indices
