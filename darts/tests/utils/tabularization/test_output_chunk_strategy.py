@@ -140,3 +140,15 @@ class TestOutputChunkValidation:
         strategy = LastStepOutputStrategy(output_chunk_length=4)
 
         assert OutputChunkStrategy._estimator_index(strategy, 0, 0, 1) is None
+
+    @pytest.mark.parametrize(
+        "strategy_cls, expected",
+        [(DirectOutputStrategy, [0, 0, 0, 0]), (LastStepOutputStrategy, [3, 2, 1, 0])],
+    )
+    def test_feature_row_offset(self, strategy_cls, expected):
+        strategy = strategy_cls(output_chunk_length=4)
+
+        assert [strategy.feature_row_offset(h) for h in range(4)] == expected
+        for invalid in [-1, 4]:
+            with pytest.raises(ValueError, match="`horizon` must be in"):
+                strategy.feature_row_offset(invalid)

@@ -282,7 +282,7 @@ class PoissonLikelihood(SKLearnLikelihood):
         x: np.ndarray,
         **kwargs,
     ) -> np.ndarray:
-        k = x.shape[0]
+        k = len(x)
         # returns shape (n_series * n_samples, output_chunk_length, n_components)
         return model.model.predict(x, **kwargs).reshape(k, self._n_outputs, -1)
 
@@ -414,7 +414,7 @@ class QuantileRegression(SKLearnLikelihood):
         **kwargs,
     ) -> np.ndarray:
         # `x` is of shape (n_series * n_samples, n_regression_features)
-        k, _ = x.shape
+        k = len(x)
         n_quantiles = len(self.quantiles)
         model_output = model.model.predict(x, **kwargs)
         # bring `model_output` into shape: (n_series * n_samples, output_chunk_length * n_components, n_quantiles)
@@ -476,7 +476,7 @@ class MultiQuantileRegression(QuantileRegression):
         **kwargs,
     ) -> np.ndarray:
         # `x` is of shape (n_series * n_samples, n_regression_features)
-        k = x.shape[0]
+        k = len(x)
 
         # using CatBoost's native multi-quantile support
         output: np.ndarray = model.model.predict(x, **kwargs)

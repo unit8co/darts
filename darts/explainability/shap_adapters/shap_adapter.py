@@ -5,7 +5,9 @@ Base Adapter for SHAP Explainer
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from enum import Enum
+from typing import NamedTuple, Self
 
 import numpy as np
 import pandas as pd
@@ -15,6 +17,7 @@ from darts import TimeSeries
 from darts.logging import get_logger, raise_log
 from darts.models.forecasting.forecasting_model import ForecastingModel
 from darts.typing import TimeSeriesLike
+from darts.utils.data.tabularization.data import LaggedFeatures
 
 logger = get_logger(__name__)
 
@@ -37,6 +40,70 @@ class DartsShapExplanation(shap.Explanation):
     def __init__(self, *args, time_index: pd.Index, **kwargs):
         super().__init__(*args, **kwargs)
         self.time_index = time_index
+
+
+@dataclass(frozen=True)
+class ShapInput:
+    """The model input features of one or several forecasts.
+
+    The features that predict a step (horizon) in the output chunk can differ between the horizons in two ways:
+
+    - the values of some feature columns depend on the horizon (see :class:`LaggedFeatures`).
+    - the horizons read different rows of the features (``rows``).
+
+    Parameters
+    ----------
+    features
+        The features with shape ``(n_rows, n_features)``.
+    times
+        The forecast start times with length ``n_forecasts``.
+    rows
+        Optionally, the feature row that predicts each forecast and horizon, with shape
+        ``(n_forecasts, output_chunk_length)``. If ``None``, row ``i`` predicts all horizons of forecast ``i``.
+    """
+
+    features: LaggedFeatures
+    times: pd.Index
+    rows: np.ndarray | None = None
+
+    def __len__(self) -> int:
+        return len(self.times)
+
+    def horizon(self, horizon: int) -> np.ndarray:
+        """The features of all forecasts for the (zero-based) `horizon` with shape ``(n_forecasts, n_features)``."""
+        features = self.features.horizon(horizon)
+        return features if self.rows is None else features[self.rows[:, horizon]]
+
+    def take(self, key: slice | np.ndarray) -> Self:
+        """The input of the forecasts selected by `key`."""
+        if self.rows is None:
+            return replace(
+                self, features=self.features.rows(key), times=self.times[key]
+            )
+        return replace(self, times=self.times[key], rows=self.rows[key])
+
+    def compact(self, horizons: Sequence[int]) -> Self:
+        """The input with only the feature rows that are required to predict the (zero-based) `horizons`.
+
+        The other horizons must not be accessed afterwards.
+        """
+        if self.rows is None:
+            return self
+        horizons = list(horizons)
+        required, positions = np.unique(self.rows[:, horizons], return_inverse=True)
+        rows = np.full_like(self.rows, fill_value=-1)
+        rows[:, horizons] = positions.reshape(len(self), len(horizons))
+        return replace(self, features=self.features.rows(required), rows=rows)
+
+
+class _ExplainerOutput(NamedTuple):
+    """Where to find the SHAP values of one horizon and target component."""
+
+    explainer: shap.Explainer
+    # the position in the outputs of the explainer
+    index: int
+    # the expected number of outputs of the explainer
+    n_outputs: int
 
 
 class ShapAdapter(ABC):
@@ -85,7 +152,7 @@ class ShapAdapter(ABC):
         batch_size
             Optional batch size for model inference during explanation.
         **kwargs
-            Extra keyword arguments forwarded to the ``shap_adapters.Explainer`` constructor.
+            Extra keyword arguments forwarded to the ``shap.Explainer`` constructor.
         """
         self._validate_model(model)
 
@@ -157,15 +224,13 @@ class ShapAdapter(ABC):
         self.output_chunk_length = model.output_chunk_length or 1
         self.output_chunk_shift = model.output_chunk_shift
         self.batch_size: int = batch_size or getattr(model, "batch_size", 0)
-        self.n_output_features = self.output_chunk_length * self.n_targets_likelihood
-        self.single_output = self.n == 1 and self.n_targets_likelihood == 1
 
         self.background_series = background_series
         self.background_past_covariates = background_past_covariates
         self.background_future_covariates = background_future_covariates
         self.feature_names = self._build_feature_names()
 
-        self.background_arr, _ = self.create_shap_input(
+        self.background = self.create_shap_input(
             series=self.background_series,
             past_covariates=self.background_past_covariates,
             future_covariates=self.background_future_covariates,
@@ -175,15 +240,14 @@ class ShapAdapter(ABC):
 
         self.explainer = self._build_explainer(
             model=self.model,
-            background_arr=self.background_arr,
+            background=self.background,
             shap_method=self.shap_method,
             **kwargs,
         )
 
     def shap_explanations(
         self,
-        foreground_arr: np.ndarray,
-        foreground_times: pd.Index,
+        foreground: ShapInput,
         horizons: Sequence[int],
         target_components: Sequence[str],
         **kwargs,
@@ -197,10 +261,8 @@ class ShapAdapter(ABC):
 
         Parameters
         ----------
-        foreground_arr
-            A numpy array of shape `(num_samples, num_features)` containing the input features for SHAP explanations.
-        foreground_times
-            The prediction times corresponding to each sample in ``foreground_arr``.
+        foreground
+            The input features of the forecasts to explain.
         horizons
             A sequence of integers representing which points/steps in the future to explain, starting from the first
             prediction step at 1. Each horizon must be no greater than ``output_chunk_length`` of the explained
@@ -219,57 +281,90 @@ class ShapAdapter(ABC):
             Explanation objects for each horizon and target component, where the SHAP values are extracted and
             reshaped for easier accessibility.
         """
-        # for models with native multioutput support:
-        # the native multioutput forces us to recompute all horizons and targets; can be either
-        # ``TorchForecastingModel`` or ``SKLearnModel`` with native multioutput
-        explanation: shap.Explanation = self.explainer(foreground_arr, **kwargs)
+        foreground = foreground.compact([h - 1 for h in horizons])
 
-        # bring arrays into expected shapes:
-        # `values`: (E, F, C * OCL)
-        # `base_values`: (E, C * OCL)
-        # E: number of forecast examples
-        # F: number of lagged model input features
-        # C: number of target components (including likelihood parameters)
-        # OCL: output chunk length
-        values = explanation.values
-        base_values = explanation.base_values
-
-        if self.single_output:
-            if values.shape == foreground_arr.shape:
-                values = values[:, :, np.newaxis]
-            if base_values.shape == foreground_arr.shape[:1]:
-                base_values = base_values[:, np.newaxis]
-        if base_values.shape == (self.n_output_features,):
-            # some SHAP explainers (e.g. shap.SamplingExplainer) return 1D base values
-            base_values = np.repeat(
-                base_values[np.newaxis, :], repeats=values.shape[0], axis=0
-            )
-
+        # an explainer is run only once, even if it explains several horizons or components. This is possible since
+        # horizons with different feature columns never share an explainer (they can only differ in the rows they read)
+        explained: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         explanations = {}
         for h in horizons:
-            tmp_n = {}
+            features = foreground.features.horizon(h - 1)
+            rows = slice(None) if foreground.rows is None else foreground.rows[:, h - 1]
+            explanations[h] = {}
             for t_idx, t in enumerate(self.target_components_likelihood):
                 if t not in target_components:
                     continue
-
-                tmp_t = DartsShapExplanation(
-                    values=values[:, :, self.n_targets_likelihood * (h - 1) + t_idx],
-                    data=explanation.data,
-                    base_values=base_values[
-                        :, self.n_targets_likelihood * (h - 1) + t_idx
-                    ].ravel(),
-                    feature_names=self.feature_names,
-                    time_index=foreground_times,
+                explainer, output_idx, n_outputs = self._get_explainer_output(
+                    horizon=int(h) - 1, t_idx=t_idx
                 )
-                tmp_n[t] = tmp_t
-            explanations[h] = tmp_n
-
+                if id(explainer) not in explained:
+                    explained[id(explainer)] = self._run_explainer(
+                        explainer, features, n_outputs=n_outputs, **kwargs
+                    )
+                values, base_values, data = explained[id(explainer)]
+                explanations[h][t] = DartsShapExplanation(
+                    values=values[rows, :, output_idx],
+                    data=data[rows],
+                    base_values=base_values[rows, output_idx],
+                    feature_names=self.feature_names,
+                    time_index=foreground.times,
+                )
         return explanations
+
+    @staticmethod
+    def _run_explainer(
+        explainer: shap.Explainer, features: np.ndarray, n_outputs: int, **kwargs
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Runs the explainer and brings the results into a common shape.
+
+        Returns the SHAP values with shape ``(E, F, O)``, the base values with shape ``(E, O)``, and the feature
+        values with shape ``(E, F)``, where:
+
+        - E: number of explained feature rows
+        - F: number of lagged model input features
+        - O: number of outputs of the explained estimator (``n_outputs``)
+        """
+        explanation: shap.Explanation = explainer(features, **kwargs)
+        values = explanation.values
+        if values.ndim == 2:
+            # single output
+            values = values[:, :, np.newaxis]
+        if values.shape[-1] != n_outputs:
+            raise_log(
+                ValueError(
+                    "The SHAP explainer did not return one set of values per explained model output (horizon, target "
+                    f"component and / or likelihood parameter): expected {n_outputs} outputs, but got values of "
+                    f"shape {explanation.values.shape}. Use `shap_method='permutation'` to explain all outputs."
+                )
+            )
+
+        base_values = np.asarray(explanation.base_values)
+        if n_outputs == 1 and base_values.ndim == 1:
+            # one base value per row
+            base_values = base_values[:, np.newaxis]
+        # some SHAP explainers (e.g. shap.SamplingExplainer) return the same base values for all rows
+        base_values = np.broadcast_to(base_values, (len(values), n_outputs))
+        return values, base_values, explanation.data
+
+    def _get_explainer_output(self, horizon: int, t_idx: int) -> _ExplainerOutput:
+        """The explainer and its output for the (zero-based) `horizon` and target (likelihood) component `t_idx`.
+
+        By default, a single explainer explains all horizons and components jointly.
+        """
+        return _ExplainerOutput(
+            explainer=self.explainer,
+            index=horizon * self.n_targets_likelihood + t_idx,
+            n_outputs=self.output_chunk_length * self.n_targets_likelihood,
+        )
+
+    @property
+    def has_horizon_dependent_features(self) -> bool:
+        """Whether the feature values of a forecast differ between the horizons."""
+        return False
 
     def shap_explanations_single(
         self,
-        foreground_arr: np.ndarray,
-        foreground_times: pd.Index,
+        foreground: ShapInput,
         target_components: Sequence[str],
         **kwargs,
     ) -> dict[str, DartsShapExplanation]:
@@ -281,12 +376,8 @@ class ShapAdapter(ABC):
 
         Parameters
         ----------
-        foreground_arr
-            A numpy array of shape `(num_samples, num_features)` containing the input features for SHAP explanations.
-            Only the last sample (forecast) will be explained.
-        foreground_times
-            The prediction times corresponding to each sample in ``foreground_arr``. Only the last prediction time will
-            be explained.
+        foreground
+            The input features of the forecasts. Only the last forecast will be explained.
         target_components
             A sequence of strings with the target components to explain. Each component must be among the target
             components of the explained forecasting model.
@@ -300,14 +391,11 @@ class ShapAdapter(ABC):
             A dictionary ``{target_component : DartsShapExplanation}`` containing the SHAP Explanation objects for each
             target component, where the SHAP values are extracted and reshaped for easier accessibility.
         """
-        # explain only the last forecast
-        foreground_arr = foreground_arr[-1:]
-        foreground_times = foreground_times[-1:]
-
         horizons = list(range(1, self.n + 1))
+
+        # explain only the last forecast
         explanations = self.shap_explanations(
-            foreground_arr,
-            foreground_times,
+            foreground.take(slice(-1, None)),
             horizons,
             target_components,
             **kwargs,
@@ -338,11 +426,11 @@ class ShapAdapter(ABC):
         forecasting model. See above for the naming convention.
         """
 
-    @staticmethod
     @abstractmethod
     def _build_explainer(
+        self,
         model: ForecastingModel,
-        background_arr: np.ndarray,
+        background: ShapInput,
         shap_method: SHAPMethod,
         **kwargs,
     ) -> shap.Explainer | dict[int, dict[int, shap.Explainer]]:
@@ -353,8 +441,8 @@ class ShapAdapter(ABC):
         ----------
         model
             The forecasting model to be explained.
-        background_arr
-            The background dataset in the form of a numpy array, to be passed to the SHAP explainer.
+        background
+            The input features of the background forecasts, to be passed to the SHAP explainer.
         shap_method
             The SHAP method to use for explanations. Must be one of the methods available in the SHAP library,
             specified in the enum ``SHAPMethod``.
@@ -370,11 +458,10 @@ class ShapAdapter(ABC):
         future_covariates: TimeSeriesLike | None,
         n_samples: int | None = None,
         input_type: str = "background",
-    ) -> tuple[np.ndarray, pd.Index]:
+    ) -> ShapInput:
         """
         Creates the SHAP input for the given series and covariates, by following the logic of the model's prediction /
-        inference dataset and prediction step. It returns the SHAP array (lagged features values) and the prediction
-        times corresponding to each sample in the SHAP array.
+        inference dataset and prediction step. It returns the lagged features and the start times of all forecasts.
 
         Parameters
         ----------
