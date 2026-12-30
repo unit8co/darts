@@ -218,6 +218,9 @@ class _LogitGeometric(_Geometric):
 
 
 class TorchLikelihood(Likelihood, ABC):
+    # RIN inverse for each raw output channel; scale channels use softplus.
+    # None indicates that the likelihood does not support RIN.
+    _rin_parameters: tuple[str, ...] | None = None
     # the support of the target values, or `None` to skip the target check; see `_check_target()`
     _target_support: constraints.Constraint | None = None
 
@@ -411,6 +414,7 @@ class TorchLikelihood(Likelihood, ABC):
 
 
 class GaussianLikelihood(TorchLikelihood):
+    _rin_parameters = ("loc", "scale")
     _target_support = constraints.real
 
     def __init__(
@@ -727,6 +731,7 @@ class BetaLikelihood(TorchLikelihood):
 
 
 class CauchyLikelihood(TorchLikelihood):
+    _rin_parameters = ("loc", "scale")
     _target_support = constraints.real
 
     def __init__(self, prior_xzero=None, prior_gamma=None, prior_strength=1.0):
@@ -1041,6 +1046,7 @@ class GeometricLikelihood(TorchLikelihood):
 
 
 class GumbelLikelihood(TorchLikelihood):
+    _rin_parameters = ("loc", "scale")
     _target_support = constraints.real
 
     def __init__(self, prior_mu=None, prior_beta=None, prior_strength=1.0):
@@ -1135,6 +1141,7 @@ class HalfNormalLikelihood(TorchLikelihood):
 
 
 class LaplaceLikelihood(TorchLikelihood):
+    _rin_parameters = ("loc", "scale")
     _target_support = constraints.real
 
     def __init__(self, prior_mu=None, prior_b=None, prior_strength=1.0):
@@ -1324,6 +1331,10 @@ class QuantileRegression(TorchLikelihood):
         )
         # ignore additional attributes
         self.ignore_attrs_equality += ["_median_idx", "first", "quantiles_tensor"]
+
+    @property
+    def _rin_parameters(self) -> tuple[str, ...]:
+        return ("loc",) * self.num_parameters
 
     def sample(self, model_output: torch.Tensor) -> torch.Tensor:
         """
