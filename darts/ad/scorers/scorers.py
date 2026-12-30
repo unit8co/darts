@@ -788,6 +788,13 @@ class WindowedAnomalyScorer(FittableAnomalyScorer):
             return
 
         tabular_data = self._tabularize_series(series, component_wise=True)
+        # After a component-wise fit, `self.model` is a list of fitted models.
+        base_model = self.model[0] if isinstance(self.model, list) else self.model
+
+        def _fit_component(data, y=None, *fit_args, **fit_kwargs):
+            # Deep-copy per component so each one gets its own fitted model.
+            return copy.deepcopy(base_model).fit(data, y, *fit_args, **fit_kwargs)
+
         # parallelize fitting of the component-wise models
         fit_iterator = zip(tabular_data, [None] * len(tabular_data))
         input_iterator = _build_tqdm_iterator(
@@ -795,7 +802,7 @@ class WindowedAnomalyScorer(FittableAnomalyScorer):
         )
         self.model = _parallel_apply(
             input_iterator,
-            copy.deepcopy(self.model).fit,
+            _fit_component,
             n_jobs=self._n_jobs,
             fn_args=args,
             fn_kwargs=kwargs,
