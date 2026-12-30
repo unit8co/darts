@@ -2236,7 +2236,7 @@ class TestShapExplainer:
         series = self.multivariate_series.astype(dtype_np)
         model.fit(series=series[-20:])
         explainer = ShapExplainer(model, **explainer_kwargs)
-        assert explainer.explainer.background_arr.dtype == dtype_np
+        assert explainer.explainer.background.horizon(0).dtype == dtype_np
         # make sure that the explanation works for each dtype
         _ = explainer.explain(self.multivariate_series[-10:])
 
@@ -2395,13 +2395,13 @@ class TestShapExplainer:
             columns=future_covariates.components,
         )
 
-        sampled_background, _ = explainer.explainer.create_shap_input(
+        sampled_background = explainer.explainer.create_shap_input(
             long_background_series,
             long_background_past_covariates,
             long_background_future_covariates,
             input_type="background",
         )
-        assert sampled_background.shape[0] == MAX_BACKGROUND_SAMPLE
+        assert len(sampled_background) == MAX_BACKGROUND_SAMPLE
 
     def test_invalid_model_or_shap_method(self):
         with pytest.raises(
@@ -2428,6 +2428,6 @@ class TestShapExplainer:
         with pytest.raises(ValueError, match="Unknown SHAP method `'invalid'`."):
             explainer.explainer._build_explainer(
                 model=model,
-                background_arr=np.array([0.0]),
+                background=explainer.explainer.background,
                 shap_method="invalid",
             )

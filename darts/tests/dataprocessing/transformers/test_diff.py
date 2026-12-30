@@ -466,6 +466,37 @@ class TestDiff:
                 expected_ij, result_insample[i][j], equal_nan=(not dropna)
             )
 
+    @pytest.mark.parametrize("dropna", [False, True])
+    def test_diff_inverse_transform_nested_sequence_with_series_idx(self, dropna):
+        """
+        ``insample`` must be matched by position in the outer ``series`` list (not by the
+        index in ``series_idx``) for nested ``Sequence[Sequence[TimeSeries]]`` inputs.
+        """
+        s1, s2 = self.sine_series, self.sine_series / 10.0
+        diff_n = Diff(lags=1, dropna=dropna)
+        tf = diff_n.fit_transform([s1, s2])
+
+        # forecasts for series 1 (fit idx 1) and series 0 (fit idx 0), in that order
+        fc_b, fc_a = tf[1][-7:], tf[0][-7:]
+        insample_b, insample_a = tf[1][:-7], tf[0][:-7]
+        expected_b, expected_a = s2[-7:], s1[-7:]
+
+        # flat and nested inputs must agree
+        flat = diff_n.inverse_transform([fc_b, fc_a], insample=[insample_b, insample_a])
+        assert (
+            diff_n.inverse_transform(
+                [fc_b, fc_a], series_idx=[1, 0], insample=[insample_b, insample_a]
+            )
+            == flat
+        )
+        nested = diff_n.inverse_transform(
+            [[fc_b], [fc_a]], series_idx=[1, 0], insample=[insample_b, insample_a]
+        )
+        self.assert_series_equal(expected_b, flat[0], equal_nan=(not dropna))
+        self.assert_series_equal(expected_a, flat[1], equal_nan=(not dropna))
+        self.assert_series_equal(expected_b, nested[0][0], equal_nan=(not dropna))
+        self.assert_series_equal(expected_a, nested[1][0], equal_nan=(not dropna))
+
     def test_diff_incompatible_inverse_transform_date(self):
         """
         Tests that `Diff` throws error when given series to `inverse_transform`

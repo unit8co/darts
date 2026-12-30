@@ -3441,6 +3441,7 @@ class TestTimeSeriesHierarchy:
         hierarchical_series = self.base_series.with_hierarchy(self.hierarchy)
         assert hierarchical_series.has_hierarchy
         assert not self.base_series.has_hierarchy
+        assert self.base_series.bottom_level_series is None
         assert hierarchical_series.bottom_level_components == ["ax", "ay", "bx", "by"]
         assert hierarchical_series.top_level_component == "total"
 
@@ -3450,8 +3451,11 @@ class TestTimeSeriesHierarchy:
             self.base_series.all_values(copy=False)[:, top_level_idx, :],
         )
 
+        leaves = hierarchical_series.bottom_level_series
+        assert isinstance(leaves, TimeSeries)
+        assert leaves.components.tolist() == ["ax", "ay", "bx", "by"]
         np.testing.assert_equal(
-            hierarchical_series.bottom_level_series.all_values(copy=False),
+            leaves.all_values(copy=False),
             hierarchical_series[["ax", "ay", "bx", "by"]].all_values(copy=False),
         )
 

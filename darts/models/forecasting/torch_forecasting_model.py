@@ -1649,7 +1649,7 @@ class TorchForecastingModel(GlobalForecastingModel, ABC):
 
         Returns
         -------
-        batch_size
+        int
             The optimal batch size found by the tuner.
         """
         if method == "fit":

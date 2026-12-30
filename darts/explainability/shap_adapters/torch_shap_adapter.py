@@ -15,6 +15,7 @@ from darts.explainability.shap_adapters.shap_adapter import (
     MAX_BACKGROUND_SAMPLE,
     MIN_BACKGROUND_SAMPLE,
     ShapAdapter,
+    ShapInput,
     SHAPMethod,
 )
 from darts.logging import get_logger, raise_log
@@ -23,6 +24,7 @@ from darts.models.forecasting.torch_forecasting_model import TorchForecastingMod
 from darts.typing import TimeSeriesLike
 from darts.utils.data import TorchInferenceBatch
 from darts.utils.data.tabularization import Tabularizer
+from darts.utils.data.tabularization.data import LaggedFeatures
 from darts.utils.data.torch_datasets.utils import TorchInferenceSample
 from darts.utils.historical_forecasts.optimized_historical_forecasts_torch import (
     _create_dataset_bounds,
@@ -42,7 +44,7 @@ class TorchShapAdapter(ShapAdapter):
         future_covariates: TimeSeriesLike | None,
         n_samples: int | None = None,
         input_type: str = "background",
-    ) -> tuple[np.ndarray, pd.Index]:
+    ) -> ShapInput:
         # convert to sequence of TimeSeries if not already
         series: Sequence[TimeSeries] = series2seq(series)
         past_covariates: Sequence[TimeSeries] | None = series2seq(past_covariates)
@@ -121,7 +123,7 @@ class TorchShapAdapter(ShapAdapter):
             axis=-1,
         )
         prediction_times = pd.Index([sample.pred_time for sample in batch])
-        return shap_array, prediction_times
+        return ShapInput(LaggedFeatures(shap_array), times=prediction_times)
 
     def _build_feature_names(self) -> list[str]:
         lags_past = [i for i in range(-self.model.input_chunk_length, 0)]
@@ -153,7 +155,7 @@ class TorchShapAdapter(ShapAdapter):
     def _build_explainer(
         self,
         model: TorchForecastingModel,
-        background_arr: np.ndarray,
+        background: ShapInput,
         shap_method: SHAPMethod,
         **kwargs,
     ) -> shap.Explainer:
@@ -164,8 +166,8 @@ class TorchShapAdapter(ShapAdapter):
         ----------
         model
             The forecasting model to be explained.
-        background_arr
-            The background dataset in the form of a numpy array, to be passed to the SHAP explainer.
+        background
+            The input features of the background forecasts, to be passed to the SHAP explainer.
         shap_method
             The SHAP method to use for explanations. Must be one of the methods available in the SHAP library,
             specified in the enum ``SHAPMethod``.
@@ -190,7 +192,7 @@ class TorchShapAdapter(ShapAdapter):
                 )
             )
 
-        return explainer_cls(self._func_wrapper, background_arr, **kwargs)
+        return explainer_cls(self._func_wrapper, background.horizon(0), **kwargs)
 
     @torch.inference_mode()
     def _func_wrapper(self, x_np: np.ndarray) -> np.ndarray:

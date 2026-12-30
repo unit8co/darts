@@ -1053,6 +1053,46 @@ class TestProbabilisticModels:
             )
             np.testing.assert_allclose(pred.values(), pred_loaded.values())
 
+        @pytest.mark.parametrize(
+            "config",
+            param_product(
+                ["gamma", "beta", "negative_binomial", "dirichlet"],
+                [
+                    (np.float16, None),  # 16-bit series are trained with "bf16-true"
+                    (np.float32, "bf16-mixed"),
+                ],
+            ),
+        )
+        def test_likelihoods_low_precision(self, config):
+            """Likelihood losses and samplers are computed in at least 32-bit precision, also for models trained in
+            16-bit precision (some samplers are not implemented for 16-bit tensors)."""
+            lkl_name, (dtype, precision) = config
+            rng = np.random.default_rng(42)
+            n = 40
+            likelihood, values = {
+                "gamma": (GammaLikelihood(), rng.gamma(4.0, 0.5, n) + 0.1),
+                "beta": (BetaLikelihood(), rng.beta(2.0, 3.0, n).clip(0.01, 0.99)),
+                "negative_binomial": (
+                    NegativeBinomialLikelihood(),
+                    rng.poisson(5.0, n).astype(float),
+                ),
+                "dirichlet": (DirichletLikelihood(), rng.dirichlet([2.0, 3.0, 4.0], n)),
+            }[lkl_name]
+            pl_trainer_kwargs = dict(tfm_kwargs["pl_trainer_kwargs"])
+            if precision is not None:
+                pl_trainer_kwargs["precision"] = precision
+            model = TiDEModel(
+                input_chunk_length=6,
+                output_chunk_length=3,
+                likelihood=likelihood,
+                n_epochs=1,
+                random_state=42,
+                pl_trainer_kwargs=pl_trainer_kwargs,
+            )
+            model.fit(TimeSeries.from_values(values.astype(dtype)))
+            pred = model.predict(n=3, num_samples=10)
+            assert np.isfinite(pred.all_values()).all()
+
         def test_stochastic_inputs(self):
             model = RNNModel(input_chunk_length=5, **tfm_kwargs)
             model.fit(self.constant_ts, epochs=2)
