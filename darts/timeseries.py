@@ -1621,47 +1621,139 @@ class TimeSeries:
 
     @property
     def shape(self) -> tuple[int, int, int]:
-        """The shape of the series `(n_timesteps, n_components, n_samples)`."""
+        """The shape of the series `(n_timesteps, n_components, n_samples)`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> series = TimeSeries(times=times, values=np.zeros((3, 2)))
+        >>> series.shape
+        (3, 2, 1)
+        >>> # a probabilistic series with 100 samples
+        >>> TimeSeries(times=times, values=np.zeros((3, 2, 100))).shape
+        (3, 2, 100)
+        """
         return self._values.shape
 
     @property
     def n_timesteps(self) -> int:
-        """The number of time steps in the series."""
+        """The number of time steps in the series.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> series = TimeSeries.from_values(np.zeros((3, 2)))
+        >>> series.n_timesteps
+        3
+        """
         return self.shape[TIME_AX]
 
     @property
     def n_samples(self) -> int:
-        """The number of samples contained in the series."""
+        """The number of samples contained in the series. It is `1` for a deterministic series.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros((3, 2))).n_samples
+        1
+        >>> TimeSeries.from_values(np.zeros((3, 2, 100))).n_samples
+        100
+        """
         return self.shape[SMPL_AX]
 
     @property
     def n_components(self) -> int:
-        """The number of components (columns) in the series."""
+        """The number of components (columns) in the series.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> series = TimeSeries.from_values(np.zeros((3, 2)))
+        >>> series.n_components
+        2
+        """
         return self.shape[COMP_AX]
 
     @property
     def width(self) -> int:
-        """The width (number of components) of the series."""
+        """The width (number of components) of the series. Same as `n_components`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> series = TimeSeries.from_values(np.zeros((3, 2)))
+        >>> series.width
+        2
+        """
         return self.n_components
 
     @property
     def is_deterministic(self) -> bool:
-        """Whether the series is deterministic."""
+        """Whether the series is deterministic (it contains a single sample).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros((3, 1))).is_deterministic
+        True
+        >>> TimeSeries.from_values(np.zeros((3, 1, 100))).is_deterministic
+        False
+        """
         return self.shape[SMPL_AX] == 1
 
     @property
     def is_stochastic(self) -> bool:
-        """Whether the series is stochastic (probabilistic)."""
+        """Whether the series is stochastic (probabilistic), i.e. it contains more than one sample.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros((3, 1, 100))).is_stochastic
+        True
+        >>> TimeSeries.from_values(np.zeros((3, 1))).is_stochastic
+        False
+        """
         return not self.is_deterministic
 
     @property
     def is_probabilistic(self) -> bool:
-        """Whether the series is stochastic (probabilistic)."""
+        """Whether the series is stochastic (probabilistic), i.e. it contains more than one sample. Same as
+        `is_stochastic`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros((3, 1, 100))).is_probabilistic
+        True
+        >>> TimeSeries.from_values(np.zeros((3, 1))).is_probabilistic
+        False
+        """
         return self.is_stochastic
 
     @property
     def is_univariate(self) -> bool:
-        """Whether the series is univariate."""
+        """Whether the series is univariate (it has a single component).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros((3, 1))).is_univariate
+        True
+        >>> TimeSeries.from_values(np.zeros((3, 2))).is_univariate
+        False
+        """
         return self.shape[COMP_AX] == 1
 
     @property
@@ -1670,49 +1762,148 @@ class TimeSeries:
 
         A ``pandas.offsets.BaseOffset`` if the series is indexed with a ``pandas.DatetimeIndex``.
         An integer (step size) if the series is indexed with a ``pandas.RangeIndex``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> import pandas as pd
+        >>> series = TimeSeries(times=times, values=np.zeros(3))
+        >>> series.freq == pd.offsets.Day()
+        True
+        >>> # with a range index, the frequency is the step size
+        >>> TimeSeries.from_values(np.zeros(3)).freq
+        1
         """
         return self._freq
 
     @property
     def freq_str(self) -> str:
-        """The string representation of the series' frequency."""
+        """The string representation of the series' frequency.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> TimeSeries(times=times, values=np.zeros(3)).freq_str
+        'D'
+        >>> TimeSeries.from_values(np.zeros(3)).freq_str
+        '1'
+        """
         return self._freq_str
 
     @property
     def dtype(self):
-        """The dtype of the series' values."""
+        """The dtype of the series' values.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros(3, dtype=np.float32)).dtype
+        dtype('float32')
+        """
         return self._values.dtype
 
     @property
     def components(self) -> pd.Index:
-        """The component (column) names of the series, as a ``pandas.Index``."""
+        """The component (column) names of the series, as a ``pandas.Index``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> series = TimeSeries.from_values(np.zeros((3, 2)), columns=["a", "b"])
+        >>> series.components.tolist()
+        ['a', 'b']
+        """
         return self._components
 
     @property
     def columns(self) -> pd.Index:
-        """The component (column) names of the series, as a ``pandas.Index``."""
+        """The component (column) names of the series, as a ``pandas.Index``. Same as `components`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> series = TimeSeries.from_values(np.zeros((3, 2)), columns=["a", "b"])
+        >>> series.columns.tolist()
+        ['a', 'b']
+        """
         return self.components
 
     @property
     def time_index(self) -> TimeIndex:
-        """The time index of the series."""
+        """The time index of the series (a copy of it), either a ``pandas.DatetimeIndex`` or a
+        ``pandas.RangeIndex``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> series = TimeSeries(times=times, values=np.zeros(3))
+        >>> series.time_index.strftime("%Y-%m-%d").tolist()
+        ['2020-01-01', '2020-01-02', '2020-01-03']
+        >>> list(TimeSeries.from_values(np.zeros(3)).time_index)
+        [0, 1, 2]
+        """
         return self._time_index.copy()
 
     @property
     def time_dim(self) -> str:
-        """The time dimension name of the series."""
+        """The time dimension name of the series.
+
+        It is the name of the time index, or `"time"` if the index has no name.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> TimeSeries.from_values(np.zeros(3)).time_dim
+        'time'
+        """
         return self._time_dim
 
     @property
     def has_datetime_index(self) -> bool:
         """Whether the series is indexed with a ``pandas.DatetimeIndex`` (otherwise it is indexed with an
-        ``pandas.RangeIndex``)."""
+        ``pandas.RangeIndex``).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> TimeSeries(times=times, values=np.zeros(3)).has_datetime_index
+        True
+        >>> TimeSeries.from_values(np.zeros(3)).has_datetime_index
+        False
+        """
         return self._has_datetime_index
 
     @property
     def has_range_index(self) -> bool:
         """Whether the series is indexed with an ``pandas.RangeIndex`` (otherwise it is indexed with a
         ``pandas.DatetimeIndex``).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> TimeSeries.from_values(np.zeros(3)).has_range_index
+        True
+        >>> TimeSeries(times=times, values=np.zeros(3)).has_range_index
+        False
         """
         return not self._has_datetime_index
 
@@ -1733,7 +1924,20 @@ class TimeSeries:
 
     @property
     def duration(self) -> pd.Timedelta | int:
-        """The duration of the series (as a ``pandas.Timedelta`` or `int`)."""
+        """The duration of the series: the time between its first and last time step (as a ``pandas.Timedelta``
+        for a ``pandas.DatetimeIndex``, or as an `int` for a ``pandas.RangeIndex``).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from darts import TimeSeries
+        >>> from darts.utils.utils import generate_index
+        >>> times = generate_index("2020-01-01", length=3, freq="D")
+        >>> TimeSeries(times=times, values=np.zeros(3)).duration
+        Timedelta('2 days 00:00:00')
+        >>> TimeSeries.from_values(np.zeros(3)).duration
+        2
+        """
         return self.end_time() - self.start_time()
 
     """
