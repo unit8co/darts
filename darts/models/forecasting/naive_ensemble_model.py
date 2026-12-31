@@ -11,6 +11,7 @@ from darts import TimeSeries
 from darts.models.forecasting.ensemble_model import EnsembleModel
 from darts.models.forecasting.forecasting_model import ForecastingModel
 from darts.typing import TimeSeriesLike
+from darts.utils.timeseries_generation import _repeat_static_covariates
 from darts.utils.utils import random_method
 
 
@@ -206,7 +207,10 @@ class NaiveEnsembleModel(EnsembleModel):
             times=prediction.time_index,
             values=params_values,
             components=prediction.components[: likelihood_n_params * n_components],
-            static_covariates=None,
+            static_covariates=_repeat_static_covariates(
+                series.static_covariates,
+                n_repeats=likelihood.num_parameters_per_component,
+            ),
             hierarchy=None,
             metadata=prediction.metadata,
             copy=False,

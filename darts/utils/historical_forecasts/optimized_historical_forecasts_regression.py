@@ -17,6 +17,7 @@ from darts.typing import TimeSeriesLike, TimeStamp
 from darts.utils import _build_tqdm_iterator
 from darts.utils.data.tabularization.utils import TARGET
 from darts.utils.historical_forecasts.utils import _get_historical_forecast_boundaries
+from darts.utils.timeseries_generation import _repeat_static_covariates
 from darts.utils.utils import generate_index
 
 if TYPE_CHECKING:
@@ -310,6 +311,15 @@ def _optimized_historical_forecasts_regression(
             else:
                 predictions = np.concatenate([predictions, forecast], axis=1)
 
+        forecast_static_covariates = series_.static_covariates
+        forecast_hierarchy = series_.hierarchy
+        if predict_likelihood_parameters:
+            forecast_static_covariates = _repeat_static_covariates(
+                forecast_static_covariates,
+                n_repeats=model.likelihood.num_parameters_per_component,
+            )
+            forecast_hierarchy = None
+
         if last_points_only:
             # a single TimeSeries with only the last points of each forecast
             # -> TimeSeries with shape: (n_forecasts, n_components, n_samples)
@@ -324,8 +334,8 @@ def _optimized_historical_forecasts_regression(
                 times=new_times,
                 values=predictions[:, -1],
                 components=forecast_components,
-                static_covariates=series_.static_covariates,
-                hierarchy=series_.hierarchy,
+                static_covariates=forecast_static_covariates,
+                hierarchy=forecast_hierarchy,
                 metadata=series_.metadata,
                 copy=False,
             )
@@ -346,8 +356,8 @@ def _optimized_historical_forecasts_regression(
                     times=new_times[step_fct : step_fct + forecast_horizon],
                     values=predictions[idx_ftc],
                     components=forecast_components,
-                    static_covariates=series_.static_covariates,
-                    hierarchy=series_.hierarchy,
+                    static_covariates=forecast_static_covariates,
+                    hierarchy=forecast_hierarchy,
                     metadata=series_.metadata,
                     copy=False,
                 )

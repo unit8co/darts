@@ -388,7 +388,11 @@ class TestConformalModel:
         np.testing.assert_array_almost_equal(
             pred[fc_columns].all_values(), pred_fc.all_values()
         )
-        assert pred.static_covariates is None
+        # single-row static covariates apply to all quantiles
+        np.testing.assert_array_equal(
+            pred.static_covariates_values(),
+            self.ts_pass_train.static_covariates_values(),
+        )
 
         # using a different `n`, gives different results, since we can generate more residuals for the horizon;
         # this short series only has a few residuals per step, so a narrower interval is used to keep the

@@ -1516,3 +1516,16 @@ class TestProbabilisticClassifierModels:
             num_samples=100,
         )
         assert len(result) == 21
+
+    def test_predict_class_probabilities_static_covariates(self):
+        """Static covariates are mapped to the class probabilities for components with different numbers of classes."""
+        ts = TimeSeries.from_values(
+            np.array([[0, 1] * 9, [0, 1, 2] * 6]).T.astype("float32"),
+            columns=["a", "b"],
+            static_covariates=pd.DataFrame({"sc": [1.0, 2.0]}),
+        )
+        model = SKLearnClassifierModel(lags=3, output_chunk_length=1)
+        model.fit(ts)
+        pred = model.predict(n=1, predict_likelihood_parameters=True)
+        assert pred.components.tolist() == ["a_p0", "a_p1", "b_p0", "b_p1", "b_p2"]
+        assert pred.static_covariates["sc"].tolist() == [1.0] * 2 + [2.0] * 3

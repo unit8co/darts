@@ -766,6 +766,35 @@ def datetime_attribute_timeseries(
     )
 
 
+def _repeat_static_covariates(
+    static_covariates: pd.DataFrame | None,
+    n_repeats: int | Sequence[int],
+) -> pd.DataFrame | None:
+    """
+    Maps the static covariates of a target series to the predicted likelihood parameters.
+
+    The likelihood parameters are grouped by target component (`[comp1_param_1, ..., comp1_param_n, ...]`).
+    Component-specific static covariates are repeated accordingly, so that each parameter gets the static covariates
+    of the component it describes. Single-row static covariates apply to all parameters and are not repeated.
+
+    Parameters
+    ----------
+    static_covariates
+        The static covariates of the target series.
+    n_repeats
+        The number of likelihood parameters per target component. Either an integer if it is the same for all
+        components, or a sequence with one value per component.
+    """
+    if static_covariates is None:
+        return None
+    if len(static_covariates) == 1:
+        # `TimeSeries` overwrites the index; copy to not mutate the static covariates of the target series
+        return static_covariates.copy()
+    return static_covariates.iloc[
+        np.repeat(np.arange(len(static_covariates)), n_repeats)
+    ]
+
+
 def _build_forecast_series(
     points_preds: np.ndarray | Sequence[np.ndarray],
     input_series: TimeSeries,
@@ -775,6 +804,7 @@ def _build_forecast_series(
     pred_start: TimeStamp | None = None,
     time_index: TimeIndex | None = None,
     copy: bool = False,
+    n_params_per_component: int | Sequence[int] | None = None,
 ) -> TimeSeries:
     """
     Builds a forecast time series starting after the end of an input time series, with the
@@ -798,6 +828,9 @@ def _build_forecast_series(
         Optionally, the index to use for the forecast time series.
     copy
         If set to `True`, a copy of the input series is made. Otherwise, the input series is used as a view.
+    n_params_per_component
+        Optionally, the number of likelihood parameters per component of `input_series`. Must be given if
+        `points_preds` are likelihood parameters, to map the static covariates to the parameters.
 
     Returns
     -------
@@ -821,12 +854,17 @@ def _build_forecast_series(
         else np.stack(points_preds, axis=2)
     )
     values = _maybe_cast_array_dtype(values, input_series.dtype)
+    static_covariates = input_series.static_covariates if with_static_covs else None
+    if n_params_per_component is not None:
+        static_covariates = _repeat_static_covariates(
+            static_covariates, n_repeats=n_params_per_component
+        )
     return TimeSeries(
         times=time_index,
         values=values,
         freq=input_series.freq_str,
         components=input_series.columns if custom_columns is None else custom_columns,
-        static_covariates=input_series.static_covariates if with_static_covs else None,
+        static_covariates=static_covariates,
         hierarchy=input_series.hierarchy if with_hierarchy else None,
         metadata=input_series.metadata,
         copy=copy,
@@ -880,7 +918,10 @@ def _build_forecast_series_from_schema(
                 ),
             )
         columns = likelihood_component_names_fn(components=schema["columns"])
-        static_covariates = None
+        # torch models predict the same number of parameters for each component
+        static_covariates = _repeat_static_covariates(
+            schema[STATIC_COV_TAG], n_repeats=len(columns) // len(schema["columns"])
+        )
         hierarchy = None
     else:
         columns = schema["columns"]
