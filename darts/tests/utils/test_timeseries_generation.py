@@ -9,6 +9,7 @@ from darts import TimeSeries
 from darts.tests.parametrize_helpers import param_product
 from darts.utils.timeseries_generation import (
     ONE_INDEXED_FREQS,
+    _build_forecast_series,
     _build_forecast_series_from_schema,
     autoregressive_timeseries,
     constant_timeseries,
@@ -689,15 +690,60 @@ class TestTimeSeriesGeneration:
             likelihood_component_names_fn=components_f,
         )
         series_renamed = series.with_columns_renamed(["total", "b"], ["new1", "new2"])
-        # static covariates and hierarchy are not transferred due to `components_f`
+        # hierarchy is not transferred due to `components_f`
         assert series_new.hierarchy is None
-        assert series_new.static_covariates is None
+        assert series_new.static_covariates.equals(series.static_covariates)
         assert series_new != series_renamed
 
         # adding information back yields equality
-        series_new = series_new.with_static_covariates(static_covs)
         series_new = series_new.with_hierarchy({"new2": ["new1"]})
         assert series_new == series_renamed
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            # (static covariate values, n parameters per component, expected values)
+            ([1.0], 2, [1.0]),
+            ([1.0, 2.0], 2, [1.0, 1.0, 2.0, 2.0]),
+            ([1.0, 2.0], [1, 3], [1.0, 2.0, 2.0, 2.0]),
+        ],
+    )
+    def test_build_forecast_series_likelihood_parameters_static_covs(self, config):
+        """Static covariates are mapped from the target components to their likelihood parameters."""
+        sc_vals, n_params, sc_vals_expected = config
+        series = TimeSeries.from_values(
+            np.zeros((3, 2)),
+            columns=["a", "b"],
+            static_covariates=pd.DataFrame({"sc1": sc_vals}),
+        )
+        static_covs = series.static_covariates.copy()
+        names = ["p0", "p1", "p2", "p3"]
+
+        preds = [
+            _build_forecast_series(
+                points_preds=np.zeros((2, 4, 1)),
+                input_series=series,
+                custom_columns=names,
+                with_hierarchy=False,
+                n_params_per_component=n_params,
+            )
+        ]
+        if isinstance(n_params, int):
+            preds.append(
+                _build_forecast_series_from_schema(
+                    values=np.zeros((2, 4, 1)),
+                    schema=series.schema(copy=False),
+                    pred_start=series.end_time() + series.freq,
+                    predict_likelihood_parameters=True,
+                    likelihood_component_names_fn=lambda components: names,
+                )
+            )
+        for pred in preds:
+            assert pred.static_covariates["sc1"].tolist() == sc_vals_expected
+            if len(sc_vals) > 1:
+                assert pred.static_covariates.index.tolist() == names
+        # the static covariates of the input series were not mutated
+        pd.testing.assert_frame_equal(series.static_covariates, static_covs)
 
     @pytest.mark.parametrize(
         "config",

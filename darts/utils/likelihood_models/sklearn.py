@@ -582,6 +582,13 @@ class ClassProbabilityLikelihood(SKLearnLikelihood):
             ]
         ]
 
+    @property
+    def num_parameters_per_component(self) -> list[int]:
+        """Returns the number of classes per target component."""
+        if self._index_first_param_per_component is None:
+            raise_log(ValueError("The likelihood has not been fitted yet."))
+        return np.diff(self._index_first_param_per_component).tolist()
+
     def _estimator_predict(
         self,
         model,

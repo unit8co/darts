@@ -1,6 +1,7 @@
 import functools
 import importlib
 import inspect
+import itertools
 import logging
 import math
 from copy import deepcopy
@@ -2046,6 +2047,37 @@ class TestSKLearnModels:
                 # the sub-model prediction is in shape (1, n_quantiles)
                 pred_sub_model = sub_model.predict(dummy_feats)[0]
                 np.testing.assert_array_equal(pred_sub_model, pred_j[i])
+
+    def test_predict_likelihood_parameters_static_covariates(self):
+        """Each likelihood parameter has the static covariates of its target component."""
+        ts = tg.linear_timeseries(length=20, column_name="a").stack(
+            tg.sine_timeseries(length=20, column_name="b")
+        )
+        ts = ts.with_static_covariates(pd.DataFrame({"sc": [1.0, 2.0]}))
+        ts = ts.with_hierarchy({"b": ["a"]})
+        model = LinearRegressionModel(
+            lags=2, likelihood="quantile", quantiles=[0.1, 0.5, 0.9]
+        )
+        model.fit(ts)
+        preds = [model.predict(n=1, predict_likelihood_parameters=True)]
+        for last_points_only, enable_optimization in itertools.product(
+            [True, False], [True, False]
+        ):
+            hfc = model.historical_forecasts(
+                series=ts,
+                start=-2,
+                start_format="position",
+                forecast_horizon=1,
+                retrain=False,
+                last_points_only=last_points_only,
+                enable_optimization=enable_optimization,
+                predict_likelihood_parameters=True,
+            )
+            preds += [hfc] if last_points_only else hfc
+        for pred in preds:
+            assert pred.static_covariates.index.equals(pred.components)
+            assert pred.static_covariates["sc"].tolist() == [1.0] * 3 + [2.0] * 3
+            assert pred.hierarchy is None
 
     def test_get_estimator_exceptions(self, caplog):
         """Check that all the corner-cases are properly covered by the method"""

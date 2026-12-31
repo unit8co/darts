@@ -619,6 +619,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         with_static_covs: bool = True,
         with_hierarchy: bool = True,
         pred_start: TimeStamp | None = None,
+        n_params_per_component: int | Sequence[int] | None = None,
     ) -> TimeSeries:
         """
         Builds a forecast time series starting after the end of the training time series, with the
@@ -638,6 +639,9 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             If set to `False`, do not copy the input_series `hierarchy` attribute
         pred_start
             Optionally, give a custom prediction start point.
+        n_params_per_component
+            Optionally, the number of likelihood parameters per target component. Must be given if `points_preds`
+            are likelihood parameters.
 
         Returns
         -------
@@ -655,6 +659,7 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             with_hierarchy=with_hierarchy,
             pred_start=pred_start,
             copy=False,
+            n_params_per_component=n_params_per_component,
         )
 
     def _historical_forecasts_sanity_checks(self, *args: Any, **kwargs: Any) -> None:

@@ -1221,8 +1221,12 @@ class SKLearnModel(GlobalForecastingModel):
                     if predict_likelihood_parameters
                     else None
                 ),
-                with_static_covs=False if predict_likelihood_parameters else True,
                 with_hierarchy=False if predict_likelihood_parameters else True,
+                n_params_per_component=(
+                    self.likelihood.num_parameters_per_component
+                    if predict_likelihood_parameters
+                    else None
+                ),
                 pred_start=input_tgt.end_time()
                 + (1 + self.output_chunk_shift) * input_tgt.freq,
             )

@@ -101,6 +101,14 @@ class Likelihood:
         """Returns the number of distribution parameters for a single target value."""
         return len(self.parameter_names)
 
+    @property
+    def num_parameters_per_component(self) -> int | list[int]:
+        """Returns the number of parameters per target component.
+
+        An integer if it is the same for all components, otherwise a list with one value per component.
+        """
+        return self.num_parameters
+
     @staticmethod
     def _get_equality_attrs(likelihood, ignore_attrs):
         # ignore the attributes listed in `ignore_attrs_equality`

@@ -1325,6 +1325,11 @@ class ConformalModel(GlobalForecastingModel, ABC):
                 if predict_likelihood_parameters
                 else None
             )
+            n_params_per_component = (
+                self.likelihood.num_parameters_per_component
+                if predict_likelihood_parameters
+                else None
+            )
             if len(series) == 1:
                 # only use progress bar if there's no outer loop
                 inner_iterator = _build_tqdm_iterator(
@@ -1349,9 +1354,9 @@ class ConformalModel(GlobalForecastingModel, ABC):
                         freq=series_.freq * stride,
                         name=series_._time_index.name,
                     ),
-                    with_static_covs=not predict_likelihood_parameters,
                     with_hierarchy=False,
                     copy=False,
+                    n_params_per_component=n_params_per_component,
                 )
             else:
                 for idx, pred in inner_iterator:
@@ -1362,9 +1367,9 @@ class ConformalModel(GlobalForecastingModel, ABC):
                         input_series=series_,
                         custom_columns=comp_names_out,
                         time_index=pred._time_index,
-                        with_static_covs=not predict_likelihood_parameters,
                         with_hierarchy=False,
                         copy=False,
+                        n_params_per_component=n_params_per_component,
                     )
                     cp_preds.append(cp_pred)
             cp_hfcs.append(cp_preds)

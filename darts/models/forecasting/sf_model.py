@@ -298,16 +298,18 @@ class StatsForecastModel(TransferableFutureCovariatesLocalForecastingModel):
         pred_vals = self.likelihood.predict(model_output, num_samples=num_samples)
 
         comp_names_out = None
+        n_params_per_component = None
         if predict_likelihood_parameters:
             comp_names_out = self.likelihood.component_names(series=series)
+            n_params_per_component = self.likelihood.num_parameters_per_component
 
         return _build_forecast_series(
             points_preds=pred_vals,
             input_series=series,
             custom_columns=comp_names_out,
-            with_static_covs=not predict_likelihood_parameters,
             with_hierarchy=not predict_likelihood_parameters,
             copy=False,
+            n_params_per_component=n_params_per_component,
         )
 
     def _estimator_predict(

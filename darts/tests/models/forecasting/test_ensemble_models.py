@@ -529,6 +529,20 @@ class TestEnsembleModels:
             < pred_ens["sine_q0.950"].values()
         )
 
+    def test_predict_likelihood_parameters_static_covariates_naive_ensemble(self):
+        """Each likelihood parameter has the static covariates of its target component."""
+        series = self.series1.stack(self.series1.with_columns_renamed("sine", "sine2"))
+        series = series.with_static_covariates(pd.DataFrame({"sc": [1.0, 2.0]}))
+        kwargs = {"likelihood": "quantile", "quantiles": [0.1, 0.5, 0.9]}
+        ensemble = NaiveEnsembleModel([
+            LinearRegressionModel(lags=2, **kwargs),
+            LinearRegressionModel(lags=3, **kwargs),
+        ])
+        ensemble.fit(series)
+        pred = ensemble.predict(n=1, predict_likelihood_parameters=True)
+        assert pred.static_covariates.index.equals(pred.components)
+        assert pred.static_covariates["sc"].tolist() == [1.0] * 3 + [2.0] * 3
+
     @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
     def test_predict_likelihood_parameters_multivariate_naive_ensemble(self):
         m_proba_quantile1 = LinearRegressionModel(
