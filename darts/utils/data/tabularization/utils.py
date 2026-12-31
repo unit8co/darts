@@ -4,6 +4,7 @@ import numpy as np
 
 LAGS_TYPE = int | list[int] | dict[str, int | list[int]]
 FUTURE_LAGS_TYPE = tuple[int, int] | list[int] | dict[str, tuple[int, int] | list[int]]
+FUTURE_LAGS_STEPWISE_TYPE = bool | dict[str, bool]
 
 LagsKind = Literal["target", "past", "future"]
 
@@ -24,6 +25,7 @@ LAGS_KIND_KEYS: dict[LagsKind, str] = {
 
 _DEFAULT_LAGS_KEY = "default_lags"
 _SHARED_LAGS_KEY = "shared_lags"
+_STEPWISE_ARG_NAME = "lags_future_covariates_stepwise"
 
 # numpy sorting differs depending on platform
 STABLE_SORT_KWARGS: dict[str, Any] = (

@@ -1,0 +1,460 @@
+<div id="__ID__" data-preset="__PRESET__">
+<noscript>This interactive figure needs JavaScript.</noscript>
+</div>
+<script>
+(function () {
+"use strict";
+
+/* <logic>
+ * Which time steps does a model read and predict? Mirrors `SKLearnModel`. No DOM access in here.
+ * `ocl` is `output_chunk_length`, `h` a step in the output chunk, and all times `t` are integer positions. */
+const Logic = {
+  // time steps read to predict step `h` of the output chunk starting at `t0`
+  inputs(cfg, t0, h) {
+    // a single model is trained for the last step of the chunk only: earlier steps shift all lags back
+    const shift = cfg.multi ? 0 : cfg.ocl - 1 - h;
+    const read = (kind, lags, offset) =>
+      (lags || []).map((lag) => ({ kind, lag, t: t0 + lag - shift + offset }));
+    const stepOffset = cfg.stepwise ? (cfg.multi ? h : cfg.ocl - 1) : 0;
+    return [
+      ...read("target", cfg.lags, 0),
+      ...read("past", cfg.pastLags, 0),
+      ...read("future", cfg.futureLags, stepOffset),
+    ];
+  },
+  // rows of the training table (target lags) for a series of `length` steps
+  trainingRows(cfg, length) {
+    const rows = [];
+    for (let t0 = -Math.min(...cfg.lags); t0 + cfg.ocl <= length; t0++) {
+      const steps = cfg.multi ? [...Array(cfg.ocl).keys()] : [cfg.ocl - 1];
+      rows.push({
+        t0,
+        X: Logic.inputs(cfg, t0, cfg.ocl - 1).filter((d) => d.kind === "target"),
+        y: steps.map((h) => ({ h, t: t0 + h })),
+      });
+    }
+    return rows;
+  },
+  // one entry per step of `predict(n)`; `t = 0` is the first forecasted step
+  forecastSteps(cfg, n) {
+    const steps = [];
+    for (let p = 0; p < n; p++) {
+      const chunk = Math.floor(p / cfg.ocl);
+      let start = chunk * cfg.ocl;
+      // an incomplete last chunk is moved back to end at step `n`; only its new steps are kept
+      if (cfg.multi && chunk > 0) start = Math.min(start, n - cfg.ocl);
+      const h = p - start;
+      steps.push({
+        p, chunk, start, h,
+        estimator: cfg.multi ? h : 0,
+        moved: start !== chunk * cfg.ocl,
+        inputs: Logic.inputs(cfg, start, h),
+      });
+    }
+    return steps;
+  },
+};
+/* </logic> */
+
+const CSS = `
+:host { display: block; margin: 0.75rem 0; }
+* { box-sizing: border-box; }
+.card {
+  --surface: #ffffff; --ink: #191919; --muted: #5f5f5f; --line: #dcdcdc; --cell: #f1f1f1;
+  --input: #257de0; --output: #f47230; --reused: #00b894; --on-input: #ffffff; --on-output: #191919;
+  --focus: #1757ac;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 860px;
+}
+.card.dark {
+  --surface: #191919; --ink: #efefef; --muted: #ababab; --line: #3d3d3d; --cell: #292929;
+  --input: #338ced; --output: #e76624; --reused: #00a888; --on-input: #101010; --on-output: #101010;
+  --focus: #84b9f3;
+}
+.controls { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-end; }
+.name { display: block; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); margin-bottom: 4px; }
+.chips { display: flex; gap: 4px; }
+button {
+  font: 13px system-ui, sans-serif; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 6px; min-width: 32px; height: 32px; padding: 0 8px; cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.code {
+  margin: 14px 0; padding: 8px 10px; background: var(--cell); border-radius: 6px; overflow-wrap: anywhere;
+  font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace;
+}
+.stage { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: ew-resize; }
+svg { display: block; overflow: visible; }
+svg text { font: 11px system-ui, sans-serif; fill: var(--muted); text-anchor: middle; }
+svg text.value { fill: var(--ink); font-weight: 600; }
+svg text.lane { font-size: 12px; font-weight: 600; fill: var(--ink); text-anchor: start; }
+.matrix { display: grid; gap: 2px; align-items: center; }
+.matrix > .label { font-size: 12px; color: var(--muted); padding-right: 6px; line-height: 1.2; }
+.matrix > .group { grid-column: 1 / -1; font-size: 12px; font-weight: 600; margin-top: 8px; }
+.matrix > .time { font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; }
+.c { height: 24px; border-radius: 4px; background: var(--cell); font-size: 11px; line-height: 24px; text-align: center; }
+.c.input { background: var(--input); color: var(--on-input); }
+.c.reused { background: var(--reused); color: #101010; }
+.c.output { background: var(--output); color: var(--on-output); font-weight: 600; }
+.c.goal { box-shadow: inset 0 0 0 2px var(--output); }
+.dim { opacity: 0.38; }
+.label.on { color: var(--ink); font-weight: 600; }
+.play { display: flex; gap: 8px; align-items: center; margin: 12px 0 8px; }
+.play input { flex: 1; min-width: 60px; accent-color: var(--input); }
+.play .toggle { min-width: 68px; }
+.status { min-height: 4.4em; margin: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted); margin: 8px 0; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: separate; border-spacing: 2px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th { font-weight: 500; color: var(--muted); padding: 2px 6px; white-space: nowrap; }
+td { min-width: 40px; height: 24px; padding: 0 6px; text-align: center; border-radius: 4px; background: var(--cell); }
+td.row, td.gap { background: none; color: var(--muted); }
+td.gap { min-width: 14px; }
+tr.on td.x { background: var(--input); color: var(--on-input); }
+tr.on td.y { background: var(--output); color: var(--on-output); }
+.hot { outline: 2px solid var(--ink); outline-offset: -1px; }
+@media (max-width: 480px) { .card { padding: 12px; } .c { font-size: 9px; } .matrix > .time { font-size: 9px; } }
+`;
+
+const SERIES = [12, 15, 19, 22, 20, 16, 13, 14, 18, 23, 25, 21, 17, 14, 13, 17];
+const COVARIATE = [5, 4, 6, 9, 8, 4, 3, 7, 10, 9, 5, 4]; // future covariate in the covariates view
+const HISTORY = 8; // known steps in the forecast view
+const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
+const signed = (v) => (v < 0 ? "\u2212" + -v : v > 0 ? "+" + v : "0");
+const rel = (t) => (t === 0 ? "t0" : "t0" + signed(t));
+const pyBool = (v) => (v ? "True" : "False");
+const pyList = (v) => "[" + v.join(", ") + "]";
+const listed = (names) =>
+  names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+
+const VIEWS = {
+  training: {
+    controls: [
+      { key: "lags", type: "multi", options: range(-5, 0) },
+      { key: "ocl", name: "output_chunk_length", type: "single", options: [1, 2, 3, 4] },
+      { key: "multi", name: "multi_models", type: "bool" },
+    ],
+    state: { lags: [-4, -3, -2, -1], ocl: 1, multi: true },
+    slider: "Position of the window",
+    legend: [["input", "features X"], ["output", "labels y"]],
+    code: (s) => `LinearRegressionModel(lags=${pyList(s.lags)}, output_chunk_length=${s.ocl}, multi_models=${pyBool(s.multi)})`,
+    build(s, pos) {
+      const length = 14;
+      const rows = Logic.trainingRows(s, length);
+      const at = Math.min(pos, rows.length - 1);
+      const row = rows[at];
+      const roles = {};
+      row.X.forEach((d) => (roles[d.t] = { role: "input", text: signed(d.lag) }));
+      row.y.forEach((d) => (roles[d.t] = { role: "output", text: rel(d.h) }));
+      const steps = (ts) => (ts.length > 1 ? "steps " : "step ") + listed(ts.map(String));
+      const models = s.multi && s.ocl > 1 ? `${s.ocl} models are trained, one per column of y` : "One model is trained";
+      const last = !s.multi && s.ocl > 1 ? ", only for the last step of the output chunk" : "";
+      return {
+        first: 0, last: length - 1, count: rows.length, pos: at, roles,
+        toPos: (t) => t - rows[0].t0,
+        band: [row.t0 + Math.min(...s.lags), row.t0 + s.ocl - 1],
+        axis: (t) => (t === row.t0 ? "t0" : t), t0: row.t0,
+        table: rows,
+        status: `Row ${at + 1} of ${rows.length}: t0 is step ${row.t0}. Learn to predict ${steps(row.y.map((d) => d.t))} from ${steps(row.X.map((d) => d.t))}. ${models}${last}.`,
+      };
+    },
+  },
+  forecast: {
+    controls: [
+      { key: "lags", type: "multi", options: range(-4, 0) },
+      { key: "ocl", name: "output_chunk_length", type: "single", options: [1, 2, 3, 4] },
+      { key: "multi", name: "multi_models", type: "bool" },
+      { key: "n", type: "single", options: [2, 4, 6, 8] },
+    ],
+    state: { lags: [-4, -3, -2, -1], ocl: 2, multi: true, n: 4 },
+    slider: "Forecasted step",
+    legend: [["input", "known value read"], ["reused", "own forecast read"], ["output", "forecasted step"]],
+    code: (s) => `LinearRegressionModel(lags=${pyList(s.lags)}, output_chunk_length=${s.ocl}, multi_models=${pyBool(s.multi)}).fit(series).predict(n=${s.n})`,
+    build(s, pos) {
+      const steps = Logic.forecastSteps(s, s.n);
+      const at = Math.min(pos, s.n - 1);
+      const cells = (step) => {
+        const out = {};
+        step.inputs.forEach((d) => (out[d.t] = { role: d.t < 0 ? "input" : "reused", text: signed(d.lag) }));
+        out[step.p] = { role: "output", text: "\u0177" };
+        return out;
+      };
+      const step = steps[at];
+      const reused = step.inputs.filter((d) => d.t >= 0).map((d) => rel(d.t));
+      const who = s.multi && s.ocl > 1 ? `Model ${step.estimator + 1} of ${s.ocl}` : "The single model";
+      let status = `${who} forecasts ${rel(at)}. `;
+      status += reused.length
+        ? `It reads the model's own forecast of ${listed(reused)}: this is auto-regression.`
+        : "It only reads known values.";
+      if (!s.multi && s.ocl > 1 && step.h < s.ocl - 1)
+        status += ` All lags are shifted back by ${s.ocl - 1 - step.h}, because the model only learned to predict the last step of a chunk.`;
+      if (step.moved)
+        status += ` n is not a multiple of the chunk length: the last chunk moves back to end at ${rel(s.n - 1)}, and only its new steps are kept.`;
+      const rows = [];
+      steps.forEach((d) => {
+        if (d.p % s.ocl === 0) rows.push({ group: `Chunk ${d.chunk + 1}` });
+        rows.push({ label: s.multi && s.ocl > 1 ? `model ${d.estimator + 1}` : "model", cells: cells(d), on: d.p === at });
+      });
+      return {
+        first: -HISTORY, last: s.n - 1, count: s.n, pos: at, roles: cells(step), rows, status,
+        toPos: (t) => t, forecastFrom: 0, known: (t) => t <= at,
+        axis: (t) => (t === 0 ? "t0" : signed(t)),
+      };
+    },
+  },
+  covariates: {
+    controls: [
+      { key: "lags", type: "multi", options: range(-4, 0) },
+      { key: "futureLags", name: "lags_future_covariates", type: "multi", options: range(-2, 3) },
+      { key: "ocl", name: "output_chunk_length", type: "single", options: [1, 2, 3, 4] },
+      { key: "stepwise", name: "lags_future_covariates_stepwise", type: "bool" },
+    ],
+    state: { lags: [-3, -2, -1], futureLags: [0], ocl: 3, stepwise: false, multi: true },
+    slider: "Forecasted step",
+    legend: [["input", "known value read"], ["output", "forecasted step"], ["goal", "covariate at the forecasted step"]],
+    code: (s) => `LinearRegressionModel(lags=${pyList(s.lags)}, lags_future_covariates=${pyList(s.futureLags)}, lags_future_covariates_stepwise=${pyBool(s.stepwise)}, output_chunk_length=${s.ocl})`,
+    build(s, pos) {
+      const at = Math.min(pos, s.ocl - 1);
+      const reads = (h, kind) => Logic.inputs(s, 0, h).filter((d) => d.kind === kind);
+      const cells = (h, kind) => {
+        const out = {};
+        reads(h, kind).forEach((d) => (out[d.t] = { role: "input", text: signed(d.lag) }));
+        if (kind === "target") out[h] = { role: "output", text: "\u0177" };
+        else out[h] = { role: "", text: "", ...out[h], goal: true };
+        return out;
+      };
+      const rows = (kind) => range(0, s.ocl).map((h) => ({ label: `model ${h + 1}`, cells: cells(h, kind), on: h === at }));
+      const future = reads(at, "future").map((d) => d.t);
+      const until = Math.max(...range(0, s.ocl).flatMap((h) => reads(h, "future").map((d) => d.t)));
+      let status = `Model ${at + 1} of ${s.ocl} forecasts ${rel(at)} and reads the future covariate at ${listed(future.map(rel))}. `;
+      status += future.includes(at) ? "It sees the covariate at the step it forecasts. " : "It does not see the covariate at the step it forecasts. ";
+      status += until >= 0 ? `Together, the models need future covariates up to ${rel(until)}.` : "The models need no covariates from t0 on.";
+      if (s.ocl === 1) status += " With a single output step, step-wise lags change nothing.";
+      return {
+        first: -6, last: 5, count: s.ocl, pos: at, status,
+        toPos: (t) => t, axis: (t) => (t === 0 ? "t0" : signed(t)),
+        forecastFrom: 0, highlight: at,
+        lanes: [
+          { name: "target", values: SERIES, roles: cells(at, "target"), known: (t) => t < 0, shown: (t) => t <= at },
+          // future covariates are known in advance: the line continues after t0
+          { name: "future covariate", values: COVARIATE, roles: cells(at, "future"), known: () => true, shown: () => true },
+        ],
+        rows: [{ group: "Reads from the target" }, ...rows("target"), { group: "Reads from the future covariate" }, ...rows("future")],
+      };
+    },
+  },
+};
+
+function plot(v, width, inset) {
+  const n = v.last - v.first + 1;
+  const col = (width + 2) / n;
+  const x = (t) => (t - v.first) * col + (col - 2) / 2;
+  const all = range(v.first, v.last + 1);
+  const split = v.forecastFrom === undefined ? v.last + 1 : v.forecastFrom;
+  // one lane per series, on top of each other and with the same time axis
+  const lanes = v.lanes || [{ values: SERIES, roles: v.roles, known: (t) => t < split, shown: v.known || (() => true) }];
+  const laneHeight = lanes.length > 1 ? 92 : 104;
+  const bottom = lanes.length * laneHeight + 4;
+  const height = bottom + 20;
+  let out = "";
+  if (v.band) {
+    const a = x(v.band[0]) - (col - 2) / 2, b = x(v.band[1]) + (col - 2) / 2;
+    out += `<rect x="${a}" y="2" width="${b - a}" height="${bottom - 2}" rx="6" fill="var(--cell)" stroke="var(--muted)" stroke-dasharray="3 3"/>`;
+  }
+  if (v.highlight !== undefined)
+    out += `<rect x="${x(v.highlight) - (col - 2) / 2}" y="2" width="${col - 2}" height="${bottom - 2}" rx="6" fill="var(--cell)"/>`;
+  if (split <= v.last) {
+    const edge = x(split) - col / 2;
+    out += `<line x1="${edge}" x2="${edge}" y1="2" y2="${bottom}" stroke="var(--line)" stroke-width="1.5"/>`;
+  }
+  lanes.forEach((lane, i) => {
+    const top = i * laneHeight + (lanes.length > 1 ? 18 : 24);
+    const base = (i + 1) * laneHeight - (lanes.length > 1 ? 12 : 6);
+    const lo = Math.min(...lane.values), hi = Math.max(...lane.values);
+    const value = (t) => lane.values[t - v.first];
+    const y = (t) => base - ((value(t) - lo) / (hi - lo)) * (base - top);
+    const path = (ts) => "M" + ts.map((t) => `${x(t).toFixed(1)},${y(t).toFixed(1)}`).join("L");
+    const known = all.filter(lane.known);
+    const forecasted = all.filter((t) => !lane.known(t) && lane.shown(t));
+    out += `<path d="${path(known)}" fill="none" stroke="var(--muted)" stroke-width="1.5"/>`;
+    if (forecasted.length)
+      out += `<path d="${path([forecasted[0] - 1, ...forecasted])}" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+    if (lane.name)
+      lane.name.split(" ").forEach((word, k) => (out += `<text class="lane" x="${-inset}" y="${(top + base) / 2 + 14 * k}">${word}</text>`));
+    all.filter(lane.shown).forEach((t) => {
+      const r = lane.roles[t], cx = x(t), cy = y(t);
+      const ring = `stroke="var(--surface)" stroke-width="2"`;
+      // shape repeats the colour: circle = input, square = reused forecast, diamond = output
+      let mark = `<circle cx="${cx}" cy="${cy}" r="4" fill="var(--muted)" ${ring}/>`;
+      if (r && r.role === "input") mark = `<circle cx="${cx}" cy="${cy}" r="7" fill="var(--input)" ${ring}/>`;
+      if (r && r.role === "reused") mark = `<rect x="${cx - 6}" y="${cy - 6}" width="12" height="12" fill="var(--reused)" ${ring}/>`;
+      if (r && r.role === "output")
+        mark = `<rect x="${cx - 6}" y="${cy - 6}" width="12" height="12" fill="var(--output)" ${ring} transform="rotate(45 ${cx} ${cy})"/>`;
+      if (r && r.goal) mark += `<circle cx="${cx}" cy="${cy}" r="10" fill="none" stroke="var(--output)" stroke-width="2"/>`;
+      out += `<g data-t="${t}">${mark}`;
+      if (r && !v.rows) out += `<text class="value" x="${cx}" y="${cy - 12}">${value(t)}</text>`;
+      out += "</g>";
+    });
+  });
+  if (!v.rows) all.forEach((t) => (out += `<text class="${t === v.t0 ? "value" : ""}" x="${x(t)}" y="${height - 4}">${v.axis(t)}</text>`));
+  return `<svg width="${width}" height="${v.rows ? bottom + 6 : height}" role="img" aria-label="Example time series with the values read and predicted">${out}</svg>`;
+}
+
+function matrix(v, labelWidth) {
+  const all = range(v.first, v.last + 1);
+  let out = `<span></span>` + all.map((t) => `<span class="time">${v.axis(t)}</span>`).join("");
+  v.rows.forEach((row) => {
+    if (row.group) { out += `<span class="group">${row.group}</span>`; return; }
+    out += `<span class="label ${row.on ? "on" : ""}">${row.label}</span>`;
+    all.forEach((t) => {
+      const c = row.cells[t] || { role: "", text: "" };
+      out += `<span class="c ${c.role} ${c.goal ? "goal" : ""} ${row.on ? "" : "dim"}">${c.text}</span>`;
+    });
+  });
+  return `<div class="matrix" style="grid-template-columns:${labelWidth}px repeat(${all.length}, minmax(0, 1fr))">${out}</div>`;
+}
+
+function table(v) {
+  const rows = v.table;
+  let out = `<tr><th>row</th>${rows[0].X.map((d) => `<th>lag ${signed(d.lag)}</th>`).join("")}<th></th>`;
+  out += rows[0].y.map((d) => `<th>y at ${rel(d.h)}</th>`).join("") + "</tr>";
+  rows.forEach((row, i) => {
+    const cell = (d, cls) =>
+      i <= v.pos ? `<td class="${cls}" data-t="${d.t}">${SERIES[d.t]}</td>` : `<td class="dim">\u00b7</td>`;
+    out += `<tr class="${i === v.pos ? "on" : ""}"><td class="row">${i + 1}</td>`;
+    out += row.X.map((d) => cell(d, "x")).join("") + `<td class="gap"></td>`;
+    out += row.y.map((d) => cell(d, "y")).join("") + "</tr>";
+  });
+  return `<div class="scroll"><table aria-label="Training table with features X and labels y">${out}</table></div>`;
+}
+
+function isDark() {
+  const root = document.documentElement, body = document.body;
+  const theme = root.dataset.theme || body.dataset.theme;
+  if (theme === "dark" || theme === "light") return theme === "dark";
+  if (body.dataset.jpThemeLight) return body.dataset.jpThemeLight === "false";
+  if (body.classList.contains("vscode-dark") || body.classList.contains("vscode-high-contrast")) return true;
+  if (body.classList.contains("vscode-light")) return false;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function mount(host) {
+  const view = VIEWS[host.dataset.preset];
+  const s = JSON.parse(JSON.stringify(view.state));
+  let pos = 0, timer = null, current = null;
+  const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+  const swatch = (role) => role === "goal" ? "box-shadow:inset 0 0 0 2px var(--output)" : `background:var(--${role})`;
+  root.innerHTML = `<style>${CSS}</style><div class="card">
+    <div class="controls"></div><div class="code"></div>
+    <div class="legend">${view.legend.map(([r, l]) => `<span><i style="${swatch(r)}"></i>${l}</span>`).join("")}</div>
+    <div class="stage"></div>
+    <div class="play"><button class="toggle" type="button">Play</button>
+      <button class="prev" type="button" aria-label="Previous step">\u2039</button>
+      <input type="range" min="0" step="1" value="0" aria-label="${view.slider}">
+      <button class="next" type="button" aria-label="Next step">\u203a</button></div>
+    <p class="status" aria-live="polite"></p><div class="below"></div></div>`;
+  const $ = (q) => root.querySelector(q);
+  const card = $(".card"), stage = $(".stage"), slider = $("input"), toggle = $(".toggle");
+
+  const buttons = [];
+  view.controls.forEach((ctl) => {
+    const name = ctl.name || ctl.key;
+    const options = ctl.type === "bool" ? [true, false] : ctl.options;
+    const box = document.createElement("div");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", name);
+    box.innerHTML = `<span class="name">${name}</span><div class="chips"></div>`;
+    options.forEach((option) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = ctl.type === "bool" ? pyBool(option) : ctl.type === "multi" ? signed(option) : option;
+      b.addEventListener("click", () => {
+        if (ctl.type === "multi") {
+          const next = s[ctl.key].includes(option)
+            ? s[ctl.key].filter((o) => o !== option)
+            : [...s[ctl.key], option].sort((a, c) => a - c);
+          if (next.length) s[ctl.key] = next; // at least one lag is required
+        } else s[ctl.key] = option;
+        render();
+      });
+      buttons.push([b, () => (ctl.type === "multi" ? s[ctl.key].includes(option) : s[ctl.key] === option)]);
+      box.lastChild.appendChild(b);
+    });
+    $(".controls").appendChild(box);
+  });
+
+  const labelWidth = () => (card.clientWidth < 480 ? 52 : 84);
+  function render() {
+    const v = (current = view.build(s, pos));
+    pos = v.pos;
+    buttons.forEach(([b, on]) => b.setAttribute("aria-pressed", on()));
+    $(".code").textContent = view.code(s).replace(/\u2212/g, "-");
+    slider.max = v.count - 1;
+    slider.value = pos;
+    slider.setAttribute("aria-valuetext", v.status);
+    slider.disabled = v.count < 2;
+    const inset = v.rows ? labelWidth() + 2 : 0;
+    const width = stage.clientWidth - inset;
+    let html = "";
+    if (width > 0) html += `<div style="margin-left:${inset}px">${plot(v, width, inset)}</div>`;
+    if (v.rows) html += matrix(v, labelWidth());
+    stage.innerHTML = html;
+    $(".status").textContent = v.status;
+    $(".below").innerHTML = v.table ? table(v) : "";
+  }
+  function go(p) { pos = Math.max(0, Math.min(current.count - 1, p)); render(); }
+  function stop() { clearInterval(timer); timer = null; toggle.textContent = "Play"; }
+
+  slider.addEventListener("input", () => { stop(); go(+slider.value); });
+  $(".prev").addEventListener("click", () => { stop(); go(pos - 1); });
+  $(".next").addEventListener("click", () => { stop(); go(pos + 1); });
+  toggle.addEventListener("click", () => {
+    if (timer) return stop();
+    if (pos >= current.count - 1) go(0);
+    toggle.textContent = "Pause";
+    timer = setInterval(() => {
+      if (!host.isConnected || pos >= current.count - 1) return stop();
+      go(pos + 1);
+    }, 1000);
+  });
+
+  const drag = (e) => {
+    const inset = current.rows ? labelWidth() + 2 : 0;
+    const box = stage.getBoundingClientRect();
+    const share = (e.clientX - box.left - inset) / (box.width - inset);
+    const p = current.toPos(current.first + Math.floor(share * (current.last - current.first + 1)));
+    if (p !== pos) go(p);
+  };
+  stage.addEventListener("pointerdown", (e) => { stop(); stage.setPointerCapture(e.pointerId); drag(e); });
+  stage.addEventListener("pointermove", (e) => { if (stage.hasPointerCapture(e.pointerId)) drag(e); });
+
+  // hovering a value highlights it in both the series and the table
+  root.addEventListener("pointerover", (e) => {
+    root.querySelectorAll(".hot").forEach((el) => el.classList.remove("hot"));
+    const el = e.target.closest("[data-t]");
+    if (el) root.querySelectorAll(`[data-t="${el.dataset.t}"]`).forEach((d) => d.classList.add("hot"));
+  });
+
+  // the docs theme adds a light background to HTML outputs in dark mode, which is not needed here
+  const output = host.closest(".nboutput .output_area");
+  if (output) Object.assign(output.style, { background: "none", padding: "0" });
+
+  const theme = () => card.classList.toggle("dark", isDark());
+  const observer = new MutationObserver(theme);
+  [document.documentElement, document.body].forEach((el) =>
+    observer.observe(el, { attributes: true, attributeFilter: ["data-theme", "data-jp-theme-light", "class"] }));
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", theme);
+  theme();
+  render();
+  let lastWidth = stage.clientWidth;
+  new ResizeObserver(() => {
+    if (stage.clientWidth !== lastWidth) { lastWidth = stage.clientWidth; render(); }
+  }).observe(stage);
+}
+
+mount(document.getElementById("__ID__"));
+})();
+</script>

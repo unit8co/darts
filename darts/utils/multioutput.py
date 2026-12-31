@@ -4,13 +4,17 @@ Multi-Output Models for SKLearnModel
 """
 
 import inspect
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import numpy as np
+from joblib import effective_n_jobs
 from sklearn.base import is_classifier
 from sklearn.multioutput import MultiOutputClassifier as sk_MultiOutputClassifier
 from sklearn.multioutput import MultiOutputRegressor as sk_MultiOutputRegressor
 from sklearn.multioutput import _fit_estimator
+from sklearn.utils.metaestimators import available_if
 from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.parallel import Parallel, delayed
 from sklearn.utils.validation import (
@@ -21,7 +25,111 @@ from sklearn.utils.validation import (
 )
 
 from darts.logging import raise_log
+from darts.utils.data.tabularization.data import LaggedFeatures
 from darts.utils.utils import ModelType
+
+
+def _as_lagged_features(X) -> LaggedFeatures:
+    """Wraps plain feature arrays (without step-wise columns) as ``LaggedFeatures``."""
+    return X if isinstance(X, LaggedFeatures) else LaggedFeatures(X)
+
+
+def _horizon_groups(n_outputs: int, n_horizons: int) -> list[tuple[int, range]]:
+    """Groups the outputs (estimators) by the forecast horizon of their features.
+
+    The outputs are ordered by target (horizon first, then target component), then by parameter, as with the
+    :class:`~darts.utils.data.tabularization.output_chunk.DirectOutputStrategy`. Without horizon-dependent features
+    (``n_horizons=1``), all outputs form a single group.
+    """
+    if n_outputs % n_horizons != 0:
+        raise_log(
+            ValueError(
+                f"The number of outputs ({n_outputs}) must be divisible by the number of "
+                f"feature horizons ({n_horizons})."
+            )
+        )
+    group_size = n_outputs // n_horizons
+    return [(h, range(h * group_size, (h + 1) * group_size)) for h in range(n_horizons)]
+
+
+def _split_contiguous(items: list[Any], n_chunks: int) -> list[list[Any]]:
+    """Splits the items into `n_chunks` contiguous chunks whose sizes differ by at most one."""
+    size, n_larger = divmod(len(items), n_chunks)
+    chunks, start = [], 0
+    for i in range(n_chunks):
+        end = start + size + (i < n_larger)
+        chunks.append(items[start:end])
+        start = end
+    return chunks
+
+
+def _run_chunk(
+    fn: Callable[[Any, Any], Any], X: LaggedFeatures, chunk: list[tuple[int, Any]]
+) -> list[Any]:
+    """Runs `fn(X.horizon(h), item)` for each `(h, item)` of the chunk, materializing the features of each
+    (consecutive) horizon only once."""
+    results, X_h, h_prev = [], None, None
+    for h, item in chunk:
+        if h != h_prev:
+            X_h, h_prev = X.horizon(h), h
+        results.append(fn(X_h, item))
+    return results
+
+
+def _run_per_horizon(
+    fn: Callable[[Any, Any], Any],
+    X: LaggedFeatures,
+    items: list[Any],
+    n_jobs: int | None,
+) -> list[Any]:
+    """Runs `fn(X.horizon(h), items[i])` for each output `i` and the horizon `h` of its features, and returns the
+    results in the order of the outputs.
+
+    The outputs run in stages, one after another. The outputs of a stage are independent, and are split into
+    contiguous chunks (ordered by horizon) that run in parallel, where each chunk materializes the features of a
+    horizon only once. Without horizon-dependent features, the features are not copied, and each output forms its
+    own chunk. Otherwise, there is one chunk per job, so that at most `n_horizons + n_jobs - 1` horizons are
+    materialized.
+    """
+    # all estimators of the direct multi-output strategy are independent: a single stage. (Estimators that depend
+    # on the outputs of earlier horizons would run one stage per horizon.)
+    stages = [_horizon_groups(len(items), X.n_horizons)]
+
+    n_jobs_effective = effective_n_jobs(n_jobs)
+    results = []
+    for stage in stages:
+        stage_items = [(h, items[i]) for h, outputs in stage for i in outputs]
+        n_chunks = (
+            len(stage_items)
+            if X.n_horizons == 1
+            else min(len(stage_items), n_jobs_effective)
+        )
+        chunks = _split_contiguous(stage_items, n_chunks)
+        if n_jobs_effective == 1:
+            # avoid the overhead of `Parallel`
+            chunk_results = [_run_chunk(fn, X, chunk) for chunk in chunks]
+        else:
+            chunk_results = Parallel(n_jobs=n_jobs)(
+                delayed(_run_chunk)(fn, X, chunk) for chunk in chunks
+            )
+        results.extend(result for chunk in chunk_results for result in chunk)
+    return results
+
+
+def _fit_one(
+    X: np.ndarray,
+    task: tuple[Any, np.ndarray, np.ndarray | None, dict[str, Any]],
+) -> Any:
+    """Fits the estimator of one output on the features `X`."""
+    estimator, y, sample_weight, fit_params = task
+    return _fit_estimator(estimator, X, y, sample_weight=sample_weight, **fit_params)
+
+
+def _predict_one(
+    X: np.ndarray, estimator: Any, method: str, kwargs: dict[str, Any]
+) -> Any:
+    """Runs `method` of the estimator of one output on the features `X`."""
+    return getattr(estimator, method)(X, **kwargs)
 
 
 class MultiOutputMixin:
@@ -31,6 +139,8 @@ class MultiOutputMixin:
     - a modified ``fit()`` method that also slices validation data correctly. The validation data has to be passed as
       parameter ``eval_set`` in ``**fit_params``.
     - a modified ``predict()`` method which also accepts ``**kwargs`` that are passed along.
+    - support for :class:`~darts.utils.data.tabularization.data.LaggedFeatures` as features ``X``, where each
+      estimator uses the features of the forecast horizon it predicts (with step-wise future covariates lags).
     """
 
     estimator: Any
@@ -97,7 +207,7 @@ class MultiOutputMixin:
         Parameters
         ----------
         X
-            Array-like, sparse matrix of shape (n_samples, n_features).
+            Array-like, sparse matrix of shape (n_samples, n_features), or ``LaggedFeatures``.
             The input data.
         y
             Array-like, sparse matrix of shape (n_samples, n_outputs).
@@ -151,7 +261,8 @@ class MultiOutputMixin:
         ):
             fit_params.pop("verbose")
 
-        fit_params_validated = _check_method_params(X, fit_params)
+        X = _as_lagged_features(X)
+        fit_params_validated = _check_method_params(X.base, fit_params)
         eval_set, eval_samples, eval_labels = None, None, None
         if self.eval_set_name is not None and self.eval_labels_name is not None:
             eval_samples = fit_params_validated.pop(self.eval_samples_name, None)
@@ -160,41 +271,26 @@ class MultiOutputMixin:
             eval_set = fit_params_validated.pop(self.eval_set_name, None)
         eval_weight = fit_params_validated.pop(self.eval_weight_name, None)
 
-        def _estimator_idx(i: int) -> int:
-            return i % n_params
-
-        def _target_idx(i: int) -> int:
-            return i // n_params
-
-        self.estimators_ = Parallel(n_jobs=self.n_jobs)(
-            delayed(_fit_estimator)(
-                self.param_estimators[_estimator_idx(i)],
-                X,
-                y[:, _target_idx(i)],
-                sample_weight=sample_weight[:, _target_idx(i)]
-                if sample_weight is not None
-                else None,
-                **(
-                    {self.eval_set_name: [eval_set[_target_idx(i)]]}
-                    if eval_set is not None
-                    else {}
-                ),
-                **(
-                    {
-                        self.eval_samples_name: eval_samples[_target_idx(i)],
-                        self.eval_labels_name: eval_labels[_target_idx(i)],
-                    }
-                    if eval_samples is not None and eval_labels is not None
-                    else {}
-                ),
-                **(
-                    {self.eval_weight_name: [eval_weight[_target_idx(i)]]}
-                    if eval_weight is not None
-                    else {}
-                ),
-                **fit_params_validated,
+        def _fit_task(i: int) -> tuple[Any, np.ndarray, np.ndarray | None, dict]:
+            """The estimator, labels, sample weights and fit parameters of output `i`."""
+            target_idx = i // n_params
+            fit_params_i = {}
+            if eval_set is not None:
+                fit_params_i[self.eval_set_name] = [eval_set[target_idx]]
+            if eval_samples is not None and eval_labels is not None:
+                fit_params_i[self.eval_samples_name] = eval_samples[target_idx]
+                fit_params_i[self.eval_labels_name] = eval_labels[target_idx]
+            if eval_weight is not None:
+                fit_params_i[self.eval_weight_name] = [eval_weight[target_idx]]
+            return (
+                self.param_estimators[i % n_params],
+                y[:, target_idx],
+                sample_weight[:, target_idx] if sample_weight is not None else None,
+                {**fit_params_i, **fit_params_validated},
             )
-            for i in range(n_outputs)
+
+        self.estimators_ = _run_per_horizon(
+            _fit_one, X, [_fit_task(i) for i in range(n_outputs)], self.n_jobs
         )
 
         if hasattr(self.estimators_[0], "n_features_in_"):
@@ -204,13 +300,23 @@ class MultiOutputMixin:
 
         return self
 
+    def _predict_estimators(self, X, method: str, **kwargs) -> list[Any]:
+        """Runs `method` of all estimators, each on the features of their horizon."""
+        X = _as_lagged_features(X)
+        return _run_per_horizon(
+            partial(_predict_one, method=method, kwargs=kwargs),
+            X,
+            self.estimators_,
+            self.n_jobs,
+        )
+
     def predict(self, X, **kwargs):
         """Predict multi-output variable using model for each target variable.
 
         Parameters
         ----------
         X
-            Array-like, sparse matrix of shape (n_samples, n_features).
+            Array-like, sparse matrix of shape (n_samples, n_features), or ``LaggedFeatures``.
             The input data.
         **kwargs
             Parameters passed to the ``estimator.predict`` method of each step.
@@ -227,9 +333,7 @@ class MultiOutputMixin:
         if not hasattr(self.estimators_[0], "predict"):
             raise ValueError("The base estimator should implement a predict method")
 
-        y = Parallel(n_jobs=self.n_jobs)(
-            delayed(e.predict)(X, **kwargs) for e in self.estimators_
-        )
+        y = self._predict_estimators(X, "predict", **kwargs)
 
         if not self.is_parameter_specific:
             # return shape (n series * n samples, output_chunk_length * n_targets)
@@ -268,6 +372,12 @@ class MultiOutputClassifier(MultiOutputMixin, sk_MultiOutputClassifier):
         super().fit(X=X, y=y, sample_weight=sample_weight, **fit_params)
         self.classes_ = [estimator.classes_ for estimator in self.estimators_]
         return self
+
+    @available_if(lambda self: self._check_predict_proba())
+    def predict_proba(self, X, **kwargs):
+        """Predict the class probabilities using the model for each target variable."""
+        check_is_fitted(self)
+        return self._predict_estimators(X, "predict_proba", **kwargs)
 
 
 def get_multioutput_estimator_cls(model_type: ModelType) -> type[MultiOutputMixin]:

@@ -172,6 +172,7 @@ EXACT_STATE_CLASSES: frozenset[str] = frozenset({
     "catboost.core.CatBoostRegressor",
     "catboost.core.CatBoostClassifier",
     "darts.models.forecasting.catboost_model._CatBoostClassifierWrapper",
+    "darts.models.forecasting.catboost_model._CatBoostRegressorWrapper",
     # sklearn; C-extension nodes (models covered via safe base below)
     "sklearn.tree._tree.Tree",
     "sklearn.neighbors._kd_tree.KDTree",
