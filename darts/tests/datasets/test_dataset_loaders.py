@@ -44,34 +44,35 @@ from darts.datasets.datasets import _DEFAULT_PATH
 
 _DEFAULT_PATH_TEST = _DEFAULT_PATH + "/tests"
 
-datasets_with_width = [
-    (AirPassengersDataset, 1),
-    (AusBeerDataset, 1),
-    (AustralianTourismDataset, 96),
-    (EnergyDataset, 28),
-    (HeartRateDataset, 1),
-    (IceCreamHeaterDataset, 2),
-    (MonthlyMilkDataset, 1),
-    (SunspotsDataset, 1),
-    (TaylorDataset, 1),
-    (TemperatureDataset, 1),
-    (USGasolineDataset, 1),
-    (WineDataset, 1),
-    (WoolyDataset, 1),
-    (GasRateCO2Dataset, 2),
-    (MonthlyMilkIncompleteDataset, 1),
-    (ETTh1Dataset, 7),
-    (ETTh2Dataset, 7),
-    (ETTm1Dataset, 7),
-    (ETTm2Dataset, 7),
-    (ElectricityDataset, 370),
-    (UberTLCDataset, 262),
-    (ILINetDataset, 11),
-    (ExchangeRateDataset, 8),
-    (TrafficDataset, 862),
-    (WeatherDataset, 21),
-    (ElectricityConsumptionZurichDataset, 10),
-    (TaxiNewYorkDataset, 1),
+# dataset class, expected width, expected length
+datasets_with_shape = [
+    (AirPassengersDataset, 1, 144),
+    (AusBeerDataset, 1, 211),
+    (AustralianTourismDataset, 96, 36),
+    (EnergyDataset, 28, 35064),
+    (HeartRateDataset, 1, 1800),
+    (IceCreamHeaterDataset, 2, 198),
+    (MonthlyMilkDataset, 1, 168),
+    (SunspotsDataset, 1, 2820),
+    (TaylorDataset, 1, 4032),
+    (TemperatureDataset, 1, 3652),
+    (USGasolineDataset, 1, 1578),
+    (WineDataset, 1, 176),
+    (WoolyDataset, 1, 119),
+    (GasRateCO2Dataset, 2, 296),
+    (MonthlyMilkIncompleteDataset, 1, 168),
+    (ETTh1Dataset, 7, 17420),
+    (ETTh2Dataset, 7, 17420),
+    (ETTm1Dataset, 7, 69680),
+    (ETTm2Dataset, 7, 69680),
+    (ElectricityDataset, 370, 140256),
+    (UberTLCDataset, 262, 4344),
+    (ILINetDataset, 11, 1305),
+    (ExchangeRateDataset, 8, 7588),
+    (TrafficDataset, 862, 17544),
+    (WeatherDataset, 21, 52704),
+    (ElectricityConsumptionZurichDataset, 10, 268705),
+    (TaxiNewYorkDataset, 1, 10320),
 ]
 
 wrong_hash_dataset = DatasetLoaderCSV(
@@ -137,13 +138,14 @@ def tmp_dir_dataset():
 
 class TestDatasetLoader:
     @pytest.mark.slow
-    @pytest.mark.parametrize("dataset_config", datasets_with_width)
+    @pytest.mark.parametrize("dataset_config", datasets_with_shape)
     def test_ok_dataset(self, dataset_config, tmp_dir_dataset):
-        dataset_cls, width = dataset_config
+        dataset_cls, width, length = dataset_config
         dataset = dataset_cls()
         assert dataset._DEFAULT_DIRECTORY == tmp_dir_dataset
         ts: TimeSeries = dataset.load()
         assert ts.width == width
+        assert len(ts) == length
         assert os.path.exists(os.path.join(tmp_dir_dataset, dataset._metadata.name))
 
     def test_hash(self, tmp_dir_dataset):
