@@ -187,6 +187,8 @@ class PLForecastingModule(pl.LightningModule, ABC):
         torch_metrics = self.configure_torch_metrics(torch_metrics)
         self.train_metrics = torch_metrics.clone(prefix="train_")
         self.val_metrics = torch_metrics.clone(prefix="val_")
+        # prefixes of the metrics that were updated since they were last computed
+        self._updated_metrics: set[str] = set()
 
         # reversible instance norm
         self.use_reversible_instance_norm = use_reversible_instance_norm
@@ -284,10 +286,34 @@ class PLForecastingModule(pl.LightningModule, ABC):
             self.val_criterion.reduction = self.val_criterion_reduction
             self.val_criterion_reduction = None
 
-    def on_train_epoch_end(self):
+    # Lightning calls the `on_*_epoch_end()` hooks of (non-monitoring) callbacks before the ones of the module.
+    # We compute the metrics after the last batch already, so that callbacks have access to the current epoch's metrics.
+    def on_train_batch_end(
+        self, outputs: Any, batch: TorchTrainingBatch, batch_idx: int
+    ) -> None:
+        if self.trainer.is_last_batch:
+            self._compute_metrics(self.train_metrics)
+
+    def on_validation_batch_end(
+        self,
+        outputs: Any,
+        batch: TorchTrainingBatch,
+        batch_idx: int,
+        dataloader_idx: int = 0,
+    ) -> None:
+        if self.trainer.sanity_checking:
+            num_batches = self.trainer.num_sanity_val_batches
+        else:
+            num_batches = self.trainer.num_val_batches
+        if batch_idx + 1 >= num_batches[dataloader_idx]:
+            self._compute_metrics(self.val_metrics)
+
+    # the last batch is not always reached or known (e.g. when stopping at `max_steps`, or with iterable datasets);
+    # in that case the metrics have not been computed yet
+    def on_train_epoch_end(self) -> None:
         self._compute_metrics(self.train_metrics)
 
-    def on_validation_epoch_end(self):
+    def on_validation_epoch_end(self) -> None:
         self._compute_metrics(self.val_metrics)
 
     def on_predict_start(self) -> None:
@@ -420,9 +446,11 @@ class PLForecastingModule(pl.LightningModule, ABC):
         prediction = prediction.reshape(-1, self.n_targets).contiguous()
 
         metrics.update(prediction, target)
+        self._updated_metrics.add(metrics.prefix)
 
     def _compute_metrics(self, metrics):
-        if not len(metrics):
+        # skip if there were no updates since the last computation (or no metrics at all)
+        if metrics.prefix not in self._updated_metrics:
             return
 
         res = metrics.compute()
@@ -433,8 +461,11 @@ class PLForecastingModule(pl.LightningModule, ABC):
             logger=True,
             prog_bar=True,
             sync_dist=True,
+            # the values are already aggregated; avoids that Lightning infers the size from the batch
+            batch_size=1,
         )
         metrics.reset()
+        self._updated_metrics.remove(metrics.prefix)
 
     def configure_optimizers(self):
         """configures optimizers and learning rate schedulers for model optimization."""
