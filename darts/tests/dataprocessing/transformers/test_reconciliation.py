@@ -134,6 +134,65 @@ class TestReconciliation:
         recon = MinTReconciliator()
         _ = recon.fit_transform(self.series)
 
+    @pytest.mark.parametrize(
+        "config",
+        param_product(
+            ["ols", "wls_struct", "wls_var", "wls_val", "mint_cov"],
+            ["float64", "float32"],
+        ),
+    )
+    def test_mint_nonnegative(self, config):
+        """The reconciled values are non-negative, coherent, and optimal under these constraints."""
+        method, dtype = config
+        rng = np.random.default_rng(42)
+        components = self.components_complex
+        kwargs = {"columns": components, "hierarchy": self.hierarchy_complex}
+        series_fit = TimeSeries.from_values(
+            rng.random((50, len(components))).astype(dtype), **kwargs
+        )
+        # include values that are close to zero, and some samples that do not result in negative values
+        vals = rng.random((20, len(components), 5)) ** 4
+        vals[:3] += _get_summation_matrix(series_fit).sum(axis=1)[:, None] * 5
+        series = TimeSeries.from_values(vals.astype(dtype), **kwargs)
+        series_copy = series.copy()
+
+        unconstrained = MinTReconciliator(method).fit(series_fit).transform(series)
+        recon = MinTReconciliator(method, nonnegative=True).fit(series_fit)
+        reconciled = recon.transform(series)
+        assert series == series_copy
+        assert reconciled.dtype == dtype
+        assert reconciled.hierarchy == series.hierarchy
+
+        vals_unconstrained = unconstrained.all_values()
+        vals_reconciled = reconciled.all_values()
+        assert (vals_reconciled >= 0.0).all()
+
+        # samples without negative values are the same as without the constraint
+        is_negative = (vals_unconstrained < 0.0).any(axis=1)
+        assert is_negative.any() and not is_negative.all()
+        np.testing.assert_array_almost_equal(
+            vals_reconciled.transpose(0, 2, 1)[~is_negative],
+            vals_unconstrained.transpose(0, 2, 1)[~is_negative],
+            decimal=5,
+        )
+
+        # forecasts are coherent
+        S = _get_summation_matrix(series)
+        base = reconciled[list(series.bottom_level_components)].all_values()
+        np.testing.assert_array_almost_equal(S @ base, vals_reconciled, decimal=5)
+
+        # optimality (KKT) conditions: the gradient is zero for positive, and non-negative for zero base values
+        W = MinTReconciliator._get_error_covariance(series_fit, S, method)
+        gradient = S.T @ np.linalg.inv(W) @ (vals_reconciled - series.all_values())
+        tol = 1e-3 * np.abs(np.linalg.inv(W)).max()
+        assert (gradient > -tol).all()
+        assert (np.abs(gradient[base > 1e-4]) < tol).all()
+
+    def test_mint_nonnegative_requires_positive_definite_covariance(self):
+        # `wls_val` uses the average values as variances, which cannot be negative
+        with pytest.raises(ValueError, match="positive definite"):
+            MinTReconciliator("wls_val", nonnegative=True).fit(self.series * -1)
+
     def test_summation_matrix(self):
         np.testing.assert_equal(
             _get_summation_matrix(self.series_complex),
@@ -223,6 +282,7 @@ class TestReconciliation:
                 (BottomUpReconciliator(), "series"),
                 (TopDownReconciliator(), "series"),
                 (MinTReconciliator("ols"), "series"),
+                (MinTReconciliator("ols", nonnegative=True), "series"),
                 (MinTReconciliator("wls_struct"), "series"),
                 (MinTReconciliator("wls_val"), "series"),
                 (MinTReconciliator("wls_var"), "residuals"),

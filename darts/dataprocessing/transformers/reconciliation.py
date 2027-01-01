@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+from scipy.optimize import nnls
 
 from darts import TimeSeries
 from darts.dataprocessing.transformers import (
@@ -79,6 +80,37 @@ def _reconcile_from_S_and_G(
     return TimeSeries(
         times=series.time_index,
         values=_maybe_cast_array_dtype(reconciled_values, series.dtype),
+        components=series.components,
+        copy=False,
+        **series._attrs,
+    )
+
+
+def _reconcile_nonnegative(
+    series: TimeSeries, S: np.ndarray, G: np.ndarray, W: np.ndarray
+) -> TimeSeries:
+    """
+    Returns the TimeSeries reconciled with the summation matrix S under the constraint that all values are non-negative.
+
+    For each time step and sample `y`, this finds the base components `b >= 0` that minimize
+    `(y - S @ b)' @ inv(W) @ (y - S @ b)`. Without the constraint, the minimum is at `b = G @ y`.
+    """
+    y_hat = series.all_values(copy=False)
+    base_values = G @ y_hat  # (m, n) * (time, n, samples)
+
+    # if the unconstrained solution is non-negative, then it is also the solution of the constrained problem
+    is_negative = (base_values < 0.0).any(axis=1)
+    if is_negative.any():
+        # with `W = L @ L'`, the objective is the squared norm of `inv(L) @ S @ b - inv(L) @ y`
+        L = np.linalg.cholesky(W)
+        A = np.linalg.solve(L, S)
+        for time_idx, sample_idx in zip(*np.nonzero(is_negative)):
+            y = np.linalg.solve(L, y_hat[time_idx, :, sample_idx])
+            base_values[time_idx, :, sample_idx] = nnls(A, y)[0]
+
+    return TimeSeries(
+        times=series.time_index,
+        values=_maybe_cast_array_dtype(S @ base_values, series.dtype),
         components=series.components,
         copy=False,
         **series._attrs,
@@ -158,7 +190,7 @@ class TopDownReconciliator(FittableDataTransformer):
 
 
 class MinTReconciliator(FittableDataTransformer):
-    def __init__(self, method="ols"):
+    def __init__(self, method: str = "ols", nonnegative: bool = False):
         """
         MinT Reconcilator.
 
@@ -188,32 +220,70 @@ class MinTReconciliator(FittableDataTransformer):
               component values. This method assumes that the series provided to ``fit()`` contains
               an example of the actual values (e.g., either the training series or the forecasts).
               This method is not presented in [2]_.
+        nonnegative
+            Whether to force all reconciled values to be non-negative, as presented in [3]_. MinT can return negative
+            values even if all forecasts are non-negative, which is not meaningful for e.g. sales or counts.
+            If ``True``, the time steps and samples with negative values are reconciled by solving a non-negative least
+            squares problem. All others remain the same as with ``False``. Requires ``W`` to be positive definite.
+            Default: ``False``.
+
+        Examples
+        --------
+        >>> from darts import TimeSeries
+        >>> from darts.dataprocessing.transformers import MinTReconciliator
+        >>> forecast = TimeSeries.from_values(
+        ...     [[5.0, 0.5, 7.0]],
+        ...     columns=["total", "a", "b"],
+        ...     hierarchy={"a": ["total"], "b": ["total"]},
+        ... )
+        >>> MinTReconciliator().fit_transform(forecast).values().round(2)
+        array([[ 5.83, -0.33,  6.17]])
+        >>> MinTReconciliator(nonnegative=True).fit_transform(forecast).values().round(2)
+        array([[6., 0., 6.]])
 
         References
         ----------
         .. [1] `Optimal forecast reconciliation for hierarchical and grouped time series through
                 trace minimization <https://robjhyndman.com/papers/MinT.pdf>`__
         .. [2] https://otexts.com/fpp3/reconciliation.html#the-mint-optimal-reconciliation-approach
+        .. [3] `Optimal non-negative forecast reconciliation <https://robjhyndman.com/publications/nnmint/>`__
         """
         known_methods = ["ols", "wls", "wls_var", "wls_struct", "wls_val", "mint_cov"]
         if method not in known_methods:
             raise_log(ValueError(f"The method must be one of {known_methods}."))
         # Define fixed params (i.e. attributes defined before calling `super().__init__`):
         self.method = method
+        self.nonnegative = nonnegative
         super().__init__()
 
     @staticmethod
     def ts_fit(
         series: TimeSeries, params: Mapping[str, Any], *args, **kwargs
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, ...]:
         method = params["fixed"]["method"]
         S, G = MinTReconciliator.get_matrices(series, method)
-        return S, G
+        if not params["fixed"]["nonnegative"]:
+            return S, G
+
+        W = MinTReconciliator._get_error_covariance(series, S, method)
+        # raise already when fitting, since the covariance is only used if there are negative values to reconcile
+        try:
+            np.linalg.cholesky(W)
+        except np.linalg.LinAlgError:
+            raise_log(
+                ValueError(
+                    f"`nonnegative=True` requires a positive definite error covariance matrix, which is not the case "
+                    f"for `method='{method}'` with the series provided to `fit()`."
+                ),
+            )
+        return S, G, W
 
     @staticmethod
     def ts_transform(
         series: TimeSeries, params: Mapping[str, Any], *args, **kwargs
     ) -> TimeSeries:
+        if len(params["fitted"]) == 3:
+            return _reconcile_nonnegative(series, *params["fitted"])
         S, G = params["fitted"]
         return _reconcile_from_S_and_G(series, S, G)
 
@@ -229,6 +299,35 @@ class MinTReconciliator(FittableDataTransformer):
             )
 
     @staticmethod
+    def _get_error_covariance(
+        series: TimeSeries, S: np.ndarray, method: str
+    ) -> np.ndarray:
+        """Returns the covariance matrix Wh of the forecast errors given a specified reconciliation method."""
+        if method == "ols":
+            return np.eye(len(S), dtype=S.dtype)
+        elif method == "wls_struct":
+            # Wh is a diagonal matrix with entry i,i being the sum of row i of S_mat
+            return np.diag(np.sum(S, axis=1))
+        elif method == "wls_var":
+            # In this case we assume that series contains the residuals of some forecasts
+            MinTReconciliator._assert_deterministic(series)
+            et2 = series.values(copy=False) ** 2  # squared residuals
+            # Wh diagonal is mean squared residual over time:
+            return np.diag(et2.mean(axis=0))
+        elif method == "wls_val":
+            # Wh is a diagonal matrix with entry i,i being the average value of the corresponding time series
+            quantities = series.all_values(copy=False).mean(axis=2).mean(axis=0)
+            return np.diag(np.array(quantities))
+        elif method == "mint_cov":
+            MinTReconciliator._assert_deterministic(series)
+            return np.cov(
+                series.values(copy=False).T,
+                dtype=series.dtype,
+            )  # + 1e-3 * np.eye(len(series.components))
+        else:
+            raise_log(ValueError(f"Unknown method: {method}."))
+
+    @staticmethod
     def get_matrices(series: TimeSeries | None, method: str):
         """Returns the G matrix given a specified reconciliation method."""
         S = _get_summation_matrix(series)
@@ -236,28 +335,8 @@ class MinTReconciliator(FittableDataTransformer):
             # G = inv(S'*S)*S'
             G = np.linalg.inv(S.T @ S) @ S.T
             return S, G
-        elif method == "wls_struct":
-            # Wh is a diagonal matrix with entry i,i being the sum of row i of S_mat
-            Wh = np.diag(np.sum(S, axis=1))
-        elif method == "wls_var":
-            # In this case we assume that series contains the residuals of some forecasts
-            MinTReconciliator._assert_deterministic(series)
-            et2 = series.values(copy=False) ** 2  # squared residuals
-            # Wh diagonal is mean squared residual over time:
-            Wh = np.diag(et2.mean(axis=0))
-        elif method == "wls_val":
-            # Wh is a diagonal matrix with entry i,i being the average value of the corresponding time series
-            quantities = series.all_values(copy=False).mean(axis=2).mean(axis=0)
-            Wh = np.diag(np.array(quantities))
-        elif method == "mint_cov":
-            MinTReconciliator._assert_deterministic(series)
-            Wh = np.cov(
-                series.values(copy=False).T,
-                dtype=series.dtype,
-            )  # + 1e-3 * np.eye(len(series.components))
-        else:
-            raise_log(ValueError(f"Unknown method: {method}."))
 
+        Wh = MinTReconciliator._get_error_covariance(series, S, method)
         Wh_inv = np.linalg.inv(Wh)
         G = np.linalg.inv(S.T @ Wh_inv @ S) @ S.T @ Wh_inv
         return S, G
