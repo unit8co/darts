@@ -818,6 +818,10 @@ class WeatherDataset(DatasetLoaderCSV):
     10 min for 2020 in Germany.
     Source: [1]_ [2]_
 
+    The source has no data between 2020-05-29 09:40:00 and 11:00:00. These 9 time steps are filled with NaN values.
+    Some values of the components "wv (m/s)", "max. PAR (µmol/m²/s)" and "CO2 (ppm)" are -9999, which marks missing
+    measurements.
+
     References
     ----------
     .. [1] https://www.bgc-jena.mpg.de/wetter/
