@@ -30,8 +30,10 @@ from torch.utils.data import DataLoader, RandomSampler, SequentialSampler
 from torchmetrics import (
     MeanAbsoluteError,
     MeanAbsolutePercentageError,
+    MeanSquaredError,
     Metric,
     MetricCollection,
+    MinMaxMetric,
     R2Score,
 )
 
@@ -172,6 +174,20 @@ class NumsCalled(Metric):
 class CustomCallback(Callback):
     def on_train_epoch_end(self, trainer, pl_module):
         pass
+
+
+class MetricsCallback(Callback):
+    """Stores the metrics that are available to callbacks at the end of each epoch."""
+
+    def __init__(self):
+        self.train_metrics = []
+        self.val_metrics = []
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        self.train_metrics.append(dict(trainer.callback_metrics))
+
+    def on_validation_epoch_end(self, trainer, pl_module):
+        self.val_metrics.append(dict(trainer.callback_metrics))
 
 
 class StatefulCallback(Callback):
@@ -1982,6 +1998,66 @@ class TestTorchForecastingModel:
         )
         model.fit(self.series)
         assert model.model.trainer.logged_metrics["train_NumsCalled"] > 1
+
+    def test_metrics_available_in_callbacks(self):
+        """Callbacks must have access to the metrics of the current epoch rather than the previous one."""
+        callback = MetricsCallback()
+        pl_trainer_kwargs = dict(tfm_kwargs["pl_trainer_kwargs"])
+        pl_trainer_kwargs["callbacks"] = [callback]
+        pl_trainer_kwargs["num_sanity_val_steps"] = 1
+        model = DLinearModel(
+            input_chunk_length=12,
+            output_chunk_length=4,
+            n_epochs=3,
+            random_state=42,
+            torch_metrics=MetricCollection({
+                "MeanSquaredError": MeanSquaredError(),
+                "NumsCalled": NumsCalled(),
+                # metrics that wrap other metrics
+                "Composed": MeanSquaredError() + MeanSquaredError(),
+                "MinMax": MinMaxMetric(MeanSquaredError()),
+            }),
+            pl_trainer_kwargs=pl_trainer_kwargs,
+        )
+        model.fit(self.series[:-40], val_series=self.series[-40:])
+
+        # validation: sanity check and three epochs; the default loss is the MSE
+        assert len(callback.val_metrics) == 4
+        val_mses = [float(m["val_MeanSquaredError"]) for m in callback.val_metrics]
+        val_losses = [float(m["val_loss"]) for m in callback.val_metrics]
+        np.testing.assert_allclose(val_mses, val_losses, rtol=1e-4)
+        assert len(set(val_mses[1:])) == 3
+        for metrics, mse in zip(callback.val_metrics, val_mses):
+            assert float(metrics["val_Composed"]) == pytest.approx(2 * mse)
+            assert float(metrics["val_raw"]) == pytest.approx(mse)
+
+        # training: all batches must be included, and the metrics must be reset after each epoch
+        assert len(callback.train_metrics) == 3
+        n_batches = model.trainer.num_training_batches
+        assert n_batches > 1
+        assert [m["train_NumsCalled"] for m in callback.train_metrics] == [
+            n_batches
+        ] * 3
+        train_mses = [
+            float(m["train_MeanSquaredError"]) for m in callback.train_metrics
+        ]
+        assert len(set(train_mses)) == 3
+        assert train_mses[-1] == float(
+            model.trainer.callback_metrics["train_MeanSquaredError"]
+        )
+
+    def test_metrics_epoch_stopped_early(self):
+        """Metrics must be computed when training stops before the last batch of an epoch."""
+        pl_trainer_kwargs = dict(tfm_kwargs["pl_trainer_kwargs"], max_steps=2)
+        model = DLinearModel(
+            input_chunk_length=12,
+            output_chunk_length=4,
+            torch_metrics=NumsCalled(),
+            pl_trainer_kwargs=pl_trainer_kwargs,
+        )
+        model.fit(self.series)
+        assert model.trainer.num_training_batches > 2
+        assert model.trainer.logged_metrics["train_NumsCalled"] == 2
 
     @pytest.mark.slow
     def test_lr_find(self):
