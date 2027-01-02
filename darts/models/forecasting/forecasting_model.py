@@ -48,13 +48,19 @@ from darts.utils import _build_tqdm_iterator, _parallel_apply, _with_sanity_chec
 from darts.utils.historical_forecasts.utils import (
     _apply_data_transformers,
     _apply_inverse_data_transformers,
+    _build_nan_forecast,
     _convert_data_transformers,
     _extend_series_for_overlap_end,
     _get_historical_forecasts_setup,
+    _get_nan_checker,
+    _has_nan,
     _historical_forecasts_general_checks,
     _pack_series_in_list,
+    _prediction_inputs_have_nan,
     _process_historical_forecast_for_backtest,
     _slice_intersect_series,
+    _supports_nan_masking,
+    _training_inputs_have_nan,
 )
 from darts.utils.likelihood_models.base import (
     Likelihood,
@@ -749,6 +755,16 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
         If `last_points_only=False`, it will instead return a list (or a sequence of lists) of the full historical
         forecast series each with frequency `series.freq`.
 
+        **NaN values:** For global forecasting models, a forecast point is not predictable (and its forecast is
+        filled with NaN) if any of the model inputs required for predicting at that point (target or covariate lags)
+        contain NaN, or, when retraining (`retrain` is not ``False``), if the training series (or validation series
+        and covariates) used to fit the model contain NaN. The returned time index is unchanged, so that affected
+        points can be ignored by `backtest()` and its metrics. To forecast past a missing segment, either use a
+        rolling `train_length` that excludes the missing values (when retraining), fill the missing values
+        beforehand (e.g. with :class:`~darts.dataprocessing.transformers.MissingValuesFiller`), or use a pre-trained
+        model with `retrain=False`. Local forecasting models are not affected and keep their model-specific NaN
+        handling.
+
         Parameters
         ----------
         series
@@ -956,10 +972,18 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             if not isinstance(self, GlobalForecastingModel):
                 apply_globally = False
 
+        # NaN handling: series (or covariates) containing NaN are not supported by the optimized and
+        # vectorized historical forecast routines; fall back to the generic loop which masks the
+        # affected forecast points with NaN (see below). Local models keep their own NaN handling.
+        nan_inputs = _supports_nan_masking(model) and (
+            _has_nan(series) or _has_nan(past_covariates) or _has_nan(future_covariates)
+        )
+
         if (
             enable_optimization
             and model.supports_optimized_historical_forecasts
             and model._check_optimizable_historical_forecasts(retrain)
+            and not nan_inputs
         ):
             forecasts = model._optimized_historical_forecasts(
                 series=series,
@@ -986,6 +1010,8 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
             )
 
         forecasts_list = [[] for _ in range(len(series))]
+        # cache for NaN checkers on covariates (rebuilt when a transformer replaces the series object)
+        nan_checkers = {}
         if apply_globally:
             # for global hfc, we wrap the input in a list to run the inner loop on all series at once;
             # the progress bar will be on the inner loop
@@ -1197,32 +1223,205 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
                     else:
                         sample_weight_tf = get_single_series(sample_weight_tf)
 
-                if apply_retrain:
-                    # fit a new instance of the model
-                    model = model.untrained_model()
-                    model._fit_wrapper(
-                        series=train_series_tf,
+                # NaN handling: a forecast point is not predictable (and its forecast is filled with NaN)
+                # if any of the model inputs required for training (when retraining) or predicting at
+                # that point contain NaN values.
+                unpredictable = False
+                if nan_inputs:
+                    if apply_globally:
+                        unpredictable = []
+                        past_checkers, future_checkers = [], []
+                        for s_i, pred_s in enumerate(pred_series_tf):
+                            past_cov_s = (
+                                past_covariates_tf[s_i]
+                                if past_covariates_tf is not None
+                                else None
+                            )
+                            future_cov_s = (
+                                future_covariates_tf[s_i]
+                                if future_covariates_tf is not None
+                                else None
+                            )
+                            past_checkers.append(
+                                _get_nan_checker(
+                                    nan_checkers, ("past", s_i), past_cov_s
+                                )
+                            )
+                            future_checkers.append(
+                                _get_nan_checker(
+                                    nan_checkers, ("future", s_i), future_cov_s
+                                )
+                            )
+                            unpredictable.append(
+                                _prediction_inputs_have_nan(
+                                    model=model,
+                                    pred_series=pred_s,
+                                    forecast_horizon=forecast_horizon,
+                                    past_covariates=past_cov_s,
+                                    future_covariates=future_cov_s,
+                                    past_cov_checker=past_checkers[s_i],
+                                    future_cov_checker=future_checkers[s_i],
+                                )
+                            )
+                        if (
+                            apply_retrain
+                            and model._requires_training
+                            and not all(unpredictable)
+                        ):
+                            for s_i, train_s in enumerate(train_series_tf):
+                                val_s = (
+                                    val_series_tf[s_i]
+                                    if val_series_tf is not None
+                                    else None
+                                )
+                                if _training_inputs_have_nan(
+                                    model=model,
+                                    train_series=train_s,
+                                    val_series=val_s,
+                                    past_covariates=(
+                                        past_covariates_tf[s_i]
+                                        if past_covariates_tf is not None
+                                        else None
+                                    ),
+                                    future_covariates=(
+                                        future_covariates_tf[s_i]
+                                        if future_covariates_tf is not None
+                                        else None
+                                    ),
+                                    past_cov_checker=past_checkers[s_i],
+                                    future_cov_checker=future_checkers[s_i],
+                                ):
+                                    unpredictable = [True] * len(unpredictable)
+                                    break
+                        if not apply_retrain and not model._fit_called:
+                            unpredictable = [True] * len(unpredictable)
+                    else:
+                        past_cov_checker = _get_nan_checker(
+                            nan_checkers, ("past", idx), past_covariates_tf
+                        )
+                        future_cov_checker = _get_nan_checker(
+                            nan_checkers, ("future", idx), future_covariates_tf
+                        )
+                        unpredictable = _prediction_inputs_have_nan(
+                            model=model,
+                            pred_series=pred_series_tf,
+                            forecast_horizon=forecast_horizon,
+                            past_covariates=past_covariates_tf,
+                            future_covariates=future_covariates_tf,
+                            past_cov_checker=past_cov_checker,
+                            future_cov_checker=future_cov_checker,
+                        )
+                        if (
+                            apply_retrain
+                            and model._requires_training
+                            and not unpredictable
+                        ):
+                            unpredictable = _training_inputs_have_nan(
+                                model=model,
+                                train_series=train_series_tf,
+                                val_series=val_series_tf,
+                                past_covariates=past_covariates_tf,
+                                future_covariates=future_covariates_tf,
+                                past_cov_checker=past_cov_checker,
+                                future_cov_checker=future_cov_checker,
+                            )
+                        if not apply_retrain and not model._fit_called:
+                            unpredictable = True
+
+                if apply_globally and nan_inputs:
+                    keep_idx = [i for i, unp in enumerate(unpredictable) if not unp]
+                    if apply_retrain and keep_idx:
+                        # fit a new instance of the model on the NaN-free training series
+                        model = model.untrained_model()
+                        model._fit_wrapper(
+                            series=train_series_tf,
+                            past_covariates=past_covariates_tf,
+                            future_covariates=future_covariates_tf,
+                            sample_weight=sample_weight_tf,
+                            val_series=val_series_tf,
+                            **fit_kwargs,
+                        )
+                    clean_forecasts = []
+                    if keep_idx:
+                        clean_forecasts = model._predict_wrapper(
+                            n=forecast_horizon,
+                            series=[pred_series_tf[i] for i in keep_idx],
+                            past_covariates=(
+                                [past_covariates_tf[i] for i in keep_idx]
+                                if past_covariates_tf is not None
+                                else None
+                            ),
+                            future_covariates=(
+                                [future_covariates_tf[i] for i in keep_idx]
+                                if future_covariates_tf is not None
+                                else None
+                            ),
+                            num_samples=num_samples,
+                            predict_likelihood_parameters=predict_likelihood_parameters,
+                            show_warnings=show_predict_warnings,
+                            random_state=random_state,
+                            **predict_kwargs,
+                        )
+                    clean_iter = iter(clean_forecasts)
+                    forecast_tf = []
+                    for s_i, unp in enumerate(unpredictable):
+                        if unp:
+                            input_s = (
+                                pred_series_tf[s_i]
+                                if model.supports_transferable_series_prediction
+                                else train_series_tf[s_i]
+                            )
+                            forecast_tf.append(
+                                _build_nan_forecast(
+                                    model=model,
+                                    input_series=input_s,
+                                    forecast_horizon=forecast_horizon,
+                                    num_samples=num_samples,
+                                    predict_likelihood_parameters=predict_likelihood_parameters,
+                                )
+                            )
+                        else:
+                            forecast_tf.append(next(clean_iter))
+                elif not apply_globally and nan_inputs and unpredictable:
+                    input_series = (
+                        pred_series_tf
+                        if model.supports_transferable_series_prediction
+                        else train_series_tf
+                    )
+                    forecast_tf = _build_nan_forecast(
+                        model=model,
+                        input_series=input_series,
+                        forecast_horizon=forecast_horizon,
+                        num_samples=num_samples,
+                        predict_likelihood_parameters=predict_likelihood_parameters,
+                    )
+                else:
+                    if apply_retrain:
+                        # fit a new instance of the model
+                        model = model.untrained_model()
+                        model._fit_wrapper(
+                            series=train_series_tf,
+                            past_covariates=past_covariates_tf,
+                            future_covariates=future_covariates_tf,
+                            sample_weight=sample_weight_tf,
+                            val_series=val_series_tf,
+                            **fit_kwargs,
+                        )
+
+                    # forecast:
+                    # - local hfc returns a single TimeSeries
+                    # - global hfc returns a list of TimeSeries
+                    forecast_tf = model._predict_wrapper(
+                        n=forecast_horizon,
+                        series=pred_series_tf,
                         past_covariates=past_covariates_tf,
                         future_covariates=future_covariates_tf,
-                        sample_weight=sample_weight_tf,
-                        val_series=val_series_tf,
-                        **fit_kwargs,
+                        num_samples=num_samples,
+                        predict_likelihood_parameters=predict_likelihood_parameters,
+                        show_warnings=show_predict_warnings,
+                        random_state=random_state,
+                        **predict_kwargs,
                     )
-
-                # forecast:
-                # - local hfc returns a single TimeSeries
-                # - global hfc returns a list of TimeSeries
-                forecast_tf = model._predict_wrapper(
-                    n=forecast_horizon,
-                    series=pred_series_tf,
-                    past_covariates=past_covariates_tf,
-                    future_covariates=future_covariates_tf,
-                    num_samples=num_samples,
-                    predict_likelihood_parameters=predict_likelihood_parameters,
-                    show_warnings=show_predict_warnings,
-                    random_state=random_state,
-                    **predict_kwargs,
-                )
 
                 if using_prefitted_transformers and not apply_globally:
                     series_idx = idx
@@ -1313,6 +1512,11 @@ class ForecastingModel(ABC, metaclass=ModelMeta):
 
         The metric(s) can be further customized `metric_kwargs` (e.g. control the aggregation over components, time
         steps, multiple series, other required arguments such as `q` for quantile metrics, ...).
+
+        If `series` contains NaN values and `historical_forecasts` is not provided, unpredictable forecast points
+        are returned as NaN forecasts by `historical_forecasts()` (see its documentation). Metrics ignore NaN
+        forecasts and actual values when the metric or `reduction` aggregates with a NaN-aware function (the
+        default is `np.nanmean`).
 
         Parameters
         ----------

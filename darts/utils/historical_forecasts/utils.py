@@ -30,7 +30,7 @@ from darts.utils.ts_utils import (
     get_single_series,
     series2seq,
 )
-from darts.utils.utils import n_steps_between
+from darts.utils.utils import generate_index, n_steps_between
 
 if TYPE_CHECKING:
     from darts.models import SKLearnModel
@@ -1687,3 +1687,279 @@ def _is_sklearn_like(model: object) -> TypeGuard[SKLearnModel]:
     from darts.models.forecasting.sklearn_model import SKLearnModel
 
     return isinstance(model, SKLearnModel)
+
+
+def _is_local_model(model: object) -> bool:
+    from darts.models.forecasting.forecasting_model import LocalForecastingModel
+
+    return isinstance(model, LocalForecastingModel)
+
+
+def _supports_nan_masking(model: object) -> bool:
+    """Whether historical forecasts mask NaN forecast points for `model`.
+
+    Local models (and ensembles of local models) implement their own NaN handling (e.g. filling
+    missing values or propagating NaN), so their behavior is left unchanged.
+    """
+    if _is_local_model(model):
+        return False
+    return getattr(model, "is_global_ensemble", True) is not False
+
+
+def _has_nan(series: TimeSeries | Sequence[TimeSeries] | None) -> bool:
+    """Whether `series` (or any series in a sequence of series) contains NaN values."""
+    if series is None:
+        return False
+    if isinstance(series, TimeSeries):
+        series = [series]
+    return any(
+        bool(np.isnan(series_.all_values(copy=False)).any()) for series_ in series
+    )
+
+
+def _time_index_to_positions(series: TimeSeries, times: Sequence) -> np.ndarray:
+    """Map `times` to positions in `series`' time index (positions can be out of bounds)."""
+    origin = series.start_time()
+    freq = series.freq
+    if isinstance(origin, int | np.integer):
+        origin, freq = int(origin), int(freq)
+        return np.array(
+            [n_steps_between(end=int(t), start=origin, freq=freq) for t in times],
+            dtype=np.int64,
+        )
+    return np.array(
+        [n_steps_between(end=t, start=origin, freq=freq) for t in times],
+        dtype=np.int64,
+    )
+
+
+class _NanWindowChecker:
+    """Helper to check for NaN values in time windows of a `TimeSeries`."""
+
+    def __init__(self, series: TimeSeries):
+        self.series = series
+        values = series.all_values(copy=False)
+        nan_per_step = np.isnan(values).any(axis=tuple(range(1, values.ndim)))
+        self.cumsum = np.concatenate(([0], np.cumsum(nan_per_step, dtype=np.int64)))
+
+    def window_has_nan(
+        self,
+        times: Sequence,
+        lag_start: int | None,
+        lag_end: int | None,
+    ) -> np.ndarray:
+        """For each time in `times`, whether the window `[time + lag_start * freq, time + lag_end * freq]`
+        contains any NaN. Windows are clipped to the time range of the series."""
+        n_times = len(times)
+        if lag_start is None or lag_end is None or lag_start > lag_end or n_times == 0:
+            return np.zeros(n_times, dtype=bool)
+        n_steps = len(self.series)
+        positions = _time_index_to_positions(self.series, times)
+        starts = positions + lag_start
+        ends = positions + lag_end
+        lo = np.clip(starts, 0, n_steps)
+        hi = np.clip(ends + 1, 0, n_steps)
+        counts = self.cumsum[hi] - self.cumsum[lo]
+        valid = (starts <= ends) & (ends >= 0) & (starts < n_steps)
+        return valid & (counts > 0)
+
+    def range_has_nan(self, start_time, end_time) -> bool:
+        """Whether the series contains any NaN between `start_time` and `end_time` (inclusive)."""
+        positions = _time_index_to_positions(self.series, [start_time, end_time])
+        lo = max(int(positions[0]), 0)
+        hi = min(int(positions[1]), len(self.series) - 1)
+        if lo > hi:
+            return False
+        return bool(self.cumsum[hi + 1] - self.cumsum[lo] > 0)
+
+
+def _get_nan_checker(
+    cache: dict,
+    key: tuple,
+    series: TimeSeries | None,
+) -> _NanWindowChecker | None:
+    """Return a (cached) `_NanWindowChecker` for `series`."""
+    if series is None:
+        return None
+    cached = cache.get(key)
+    if cached is not None and cached[0] is series:
+        return cached[1]
+    checker = _NanWindowChecker(series)
+    cache[key] = (series, checker)
+    return checker
+
+
+def _get_nan_input_lag_windows(
+    model: ForecastingModel,
+    forecast_horizon: int,
+) -> tuple[
+    tuple[int, int] | None,
+    tuple[int, int] | None,
+    tuple[int, int] | None,
+]:
+    """Return the `(min, max)` prediction input lags (relative to the prediction start) for target, past
+    covariates, and future covariates. A window is `None` if the model does not use that input."""
+    (
+        min_t,
+        max_t,
+        min_pc,
+        max_pc,
+        min_fc,
+        max_fc,
+        shift,
+    ) = model.extreme_lags
+
+    lag_offset = 0
+    max_t_history = -1
+    if _is_sklearn_like(model):
+        # sklearn lags are relative to the output chunk start for the single-model strategy
+        lag_offset = model.tabularizer.strategy.feature_lag_offset
+        target_lags = model.tabularizer.extreme_lags(TARGET)
+        if target_lags is not None:
+            max_t_history = target_lags[-1]
+
+    # extra auto-regressive steps when the horizon exceeds the output chunk
+    auto_reg_steps = 0
+    if max_t is not None and max_t >= 0:
+        output_length = max_t - shift + 1
+        if forecast_horizon > output_length:
+            auto_reg_steps = forecast_horizon - output_length
+
+    target_window = (min_t - lag_offset, max_t_history) if min_t is not None else None
+    past_cov_window = (
+        (min_pc - lag_offset, max_pc + auto_reg_steps)
+        if min_pc is not None and max_pc is not None
+        else None
+    )
+    future_cov_window = None
+    if min_fc is not None and max_fc is not None:
+        future_cov_window = (min_fc - lag_offset, max_fc + auto_reg_steps)
+    return target_window, past_cov_window, future_cov_window
+
+
+def _tail_window_has_nan(
+    series: TimeSeries,
+    lag_start: int | None,
+    lag_end: int | None,
+) -> bool:
+    """Whether the trailing window of `series` relative to the prediction start (one step after the series
+    end) contains any NaN."""
+    if lag_start is None or lag_end is None or lag_start > lag_end:
+        return False
+    n_steps = len(series)
+    # the prediction start (anchor) is one step after the end of `series`: anchor + lag = n_steps + lag
+    lo = max(n_steps + lag_start, 0)
+    hi = min(n_steps + lag_end, n_steps - 1)
+    if lo > hi:
+        return False
+    values = series.all_values(copy=False)
+    return bool(np.isnan(values[lo : hi + 1]).any())
+
+
+def _prediction_inputs_have_nan(
+    model: ForecastingModel,
+    pred_series: TimeSeries,
+    forecast_horizon: int,
+    past_covariates: TimeSeries | None = None,
+    future_covariates: TimeSeries | None = None,
+    past_cov_checker: _NanWindowChecker | None = None,
+    future_cov_checker: _NanWindowChecker | None = None,
+) -> bool:
+    """Whether the inputs required to forecast the next steps after `pred_series` contain NaN values."""
+    target_window, past_window, future_window = _get_nan_input_lag_windows(
+        model, forecast_horizon
+    )
+    if target_window is not None and _tail_window_has_nan(pred_series, *target_window):
+        return True
+    anchor_time = pred_series.end_time() + pred_series.freq
+    if past_window is not None and past_covariates is not None:
+        checker = past_cov_checker or _NanWindowChecker(past_covariates)
+        if checker.window_has_nan([anchor_time], *past_window)[0]:
+            return True
+    if future_window is not None and future_covariates is not None:
+        checker = future_cov_checker or _NanWindowChecker(future_covariates)
+        if checker.window_has_nan([anchor_time], *future_window)[0]:
+            return True
+    return False
+
+
+def _training_inputs_have_nan(
+    model: ForecastingModel,
+    train_series: TimeSeries,
+    val_series: TimeSeries | None = None,
+    past_covariates: TimeSeries | None = None,
+    future_covariates: TimeSeries | None = None,
+    past_cov_checker: _NanWindowChecker | None = None,
+    future_cov_checker: _NanWindowChecker | None = None,
+) -> bool:
+    """Whether the inputs required to train/fit the model on `train_series` (and optional validation
+    series) contain NaN values."""
+    _, _, min_pc, _, min_fc, max_fc, _ = model.extreme_lags
+    if _has_nan(train_series):
+        return True
+    if val_series is not None and len(val_series) and _has_nan(val_series):
+        return True
+    if (min_pc is None or past_covariates is None) and (
+        min_fc is None or future_covariates is None
+    ):
+        return False
+    train_start = train_series.start_time()
+    train_end = train_series.end_time()
+    if val_series is not None and len(val_series) and val_series.end_time() > train_end:
+        train_end = val_series.end_time()
+    if (
+        min_pc is not None
+        and past_covariates is not None
+        and past_cov_checker is not None
+    ):
+        if past_cov_checker.range_has_nan(train_start, train_end):
+            return True
+    if (
+        min_fc is not None
+        and future_covariates is not None
+        and future_cov_checker is not None
+    ):
+        if future_cov_checker.range_has_nan(
+            train_start, train_end + max(max_fc or 0, 0) * train_series.freq
+        ):
+            return True
+    return False
+
+
+def _build_nan_forecast(
+    model: ForecastingModel,
+    input_series: TimeSeries,
+    forecast_horizon: int,
+    num_samples: int,
+    predict_likelihood_parameters: bool,
+) -> TimeSeries:
+    """Build a forecast filled with NaN matching the layout of a regular model forecast."""
+    if predict_likelihood_parameters:
+        components = model.likelihood.component_names(series=input_series)
+        static_covariates = None
+        hierarchy = None
+    else:
+        components = input_series.columns
+        static_covariates = input_series.static_covariates
+        hierarchy = input_series.hierarchy
+    values_shape = (forecast_horizon, len(components))
+    if num_samples > 1:
+        values_shape += (num_samples,)
+    pred_start = (
+        input_series.end_time() + (1 + model.output_chunk_shift) * input_series.freq
+    )
+    time_index = generate_index(
+        start=pred_start,
+        freq=input_series.freq,
+        length=forecast_horizon,
+        name=input_series._time_index.name,
+    )
+    return TimeSeries(
+        times=time_index,
+        values=np.full(values_shape, np.nan),
+        components=components,
+        static_covariates=static_covariates,
+        hierarchy=hierarchy,
+        metadata=input_series.metadata,
+        copy=False,
+    )
