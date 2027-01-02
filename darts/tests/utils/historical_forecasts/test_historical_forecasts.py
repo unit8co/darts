@@ -9,6 +9,7 @@ import pytest
 from sklearn.preprocessing import MaxAbsScaler
 
 import darts
+import darts.metrics as metrics
 from darts import TimeSeries, concatenate, slice_intersect
 from darts.dataprocessing.pipeline import Pipeline
 from darts.dataprocessing.transformers import (
@@ -5138,3 +5139,377 @@ class TestHistoricalforecast:
         )
         assert isinstance(preds, list) and len(preds) == 1
         assert preds[0].start_time() == series_minimal.end_time() + series_minimal.freq
+
+
+class TestHistoricalForecastNaNs:
+    @staticmethod
+    def _make_nan_series(n: int = 40, nan_at: tuple[int, ...] = (10, 11)):
+        idx = pd.date_range("2020-01-01", periods=n, freq="D")
+        values = np.arange(n, dtype=float).reshape(-1, 1)
+        clean = TimeSeries.from_times_and_values(idx, values)
+        nan_values = values.copy()
+        for i in nan_at:
+            nan_values[i, 0] = np.nan
+        nan_series = TimeSeries.from_times_and_values(idx, nan_values)
+        return clean, nan_series
+
+    @staticmethod
+    def _assert_nan_match(hfc, expected_times):
+        nan_mask = np.isnan(hfc.values(copy=False)).any(axis=1)
+        np.testing.assert_array_equal(nan_mask, hfc.time_index.isin(expected_times))
+        return nan_mask
+
+    def test_nan_global_pretrained(self):
+        clean, nan_series = self._make_nan_series()
+        model = LinearRegressionModel(lags=3, output_chunk_length=1).fit(clean)
+        expected_times = clean.time_index[11:15]
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_clean = model.historical_forecasts(series=clean, **kwargs)
+        for enable_optimization in [True, False]:
+            hfc = model.historical_forecasts(
+                series=nan_series,
+                enable_optimization=enable_optimization,
+                **kwargs,
+            )
+            nan_mask = self._assert_nan_match(hfc, expected_times)
+            np.testing.assert_almost_equal(
+                hfc.values(copy=False)[~nan_mask],
+                hfc_clean.values(copy=False)[~nan_mask],
+            )
+
+        # strided forecasts only mask the forecast points whose own input window contains a NaN
+        hfc_stride_clean = model.historical_forecasts(series=clean, stride=2, **kwargs)
+        hfc_stride = model.historical_forecasts(series=nan_series, stride=2, **kwargs)
+        expected_stride = clean.time_index[[11, 13]]
+        nan_mask = self._assert_nan_match(hfc_stride, expected_stride)
+        np.testing.assert_almost_equal(
+            hfc_stride.values(copy=False)[~nan_mask],
+            hfc_stride_clean.values(copy=False)[~nan_mask],
+        )
+
+    def test_nan_retrain(self):
+        clean, nan_series = self._make_nan_series()
+        hfc_clean = LinearRegressionModel(
+            lags=3, output_chunk_length=1
+        ).historical_forecasts(
+            clean,
+            start=5,
+            start_format="position",
+            retrain=True,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        # retraining on a series with NaN no longer raises, but masks all points whose training data has NaN
+        hfc = LinearRegressionModel(lags=3, output_chunk_length=1).historical_forecasts(
+            nan_series,
+            start=5,
+            start_format="position",
+            retrain=True,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        nan_mask = np.isnan(hfc.values(copy=False)).any(axis=1)
+        np.testing.assert_array_equal(nan_mask, hfc.time_index >= clean.time_index[11])
+        valid = ~nan_mask
+        assert valid.sum() == 6
+        np.testing.assert_almost_equal(
+            hfc.values(copy=False)[valid], hfc_clean.values(copy=False)[valid]
+        )
+
+        # a rolling training window resumes forecasting once the NaN values leave the training window
+        roll_kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=True,
+            train_length=6,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_roll_clean = LinearRegressionModel(
+            lags=3, output_chunk_length=1
+        ).historical_forecasts(clean, **roll_kwargs)
+        hfc_roll = LinearRegressionModel(
+            lags=3, output_chunk_length=1
+        ).historical_forecasts(nan_series, **roll_kwargs)
+        nan_mask_roll = np.isnan(hfc_roll.values(copy=False)).any(axis=1)
+        expected_roll = (hfc_roll.time_index >= clean.time_index[11]) & (
+            hfc_roll.time_index <= clean.time_index[17]
+        )
+        np.testing.assert_array_equal(nan_mask_roll, expected_roll)
+        valid_roll = ~nan_mask_roll
+        assert hfc_roll.time_index.equals(hfc_roll_clean.time_index)
+        assert valid_roll.sum() == len(hfc_roll) - 7
+        np.testing.assert_almost_equal(
+            hfc_roll.values(copy=False)[valid_roll],
+            hfc_roll_clean.values(copy=False)[valid_roll],
+        )
+
+    def test_nan_covariates(self):
+        clean, _ = self._make_nan_series()
+        cov_values = np.arange(40, dtype=float).reshape(-1, 1) * 2 + 1
+        cov_clean = TimeSeries.from_times_and_values(clean.time_index, cov_values)
+        cov_nan_values = cov_values.copy()
+        cov_nan_values[10, 0] = np.nan
+        cov_nan = TimeSeries.from_times_and_values(clean.time_index, cov_nan_values)
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+
+        # past covariates with lags [-2, -1]
+        model = LinearRegressionModel(
+            lags=3, lags_past_covariates=2, output_chunk_length=1
+        ).fit(clean, past_covariates=cov_clean)
+        hfc_clean = model.historical_forecasts(
+            clean, past_covariates=cov_clean, **kwargs
+        )
+        hfc = model.historical_forecasts(clean, past_covariates=cov_nan, **kwargs)
+        nan_mask = self._assert_nan_match(hfc, clean.time_index[11:13])
+        np.testing.assert_almost_equal(
+            hfc.values(copy=False)[~nan_mask],
+            hfc_clean.values(copy=False)[~nan_mask],
+        )
+
+        # future covariates with lags [0, 1]
+        model = LinearRegressionModel(
+            lags=3, lags_future_covariates=[0, 1], output_chunk_length=1
+        ).fit(clean, future_covariates=cov_clean)
+        hfc_clean = model.historical_forecasts(
+            clean, future_covariates=cov_clean, **kwargs
+        )
+        hfc = model.historical_forecasts(clean, future_covariates=cov_nan, **kwargs)
+        nan_mask = self._assert_nan_match(hfc, clean.time_index[9:11])
+        np.testing.assert_almost_equal(
+            hfc.values(copy=False)[~nan_mask],
+            hfc_clean.values(copy=False)[~nan_mask],
+        )
+
+    @pytest.mark.parametrize(
+        "model_kwargs,expected_forecast_idx",
+        [
+            ({"lags": 3, "output_chunk_length": 1}, [11, 12, 13, 14]),
+            (
+                {"lags": 3, "output_chunk_length": 2, "multi_models": False},
+                [11, 12, 13, 14, 15],
+            ),
+            (
+                {"lags": 3, "output_chunk_length": 2, "output_chunk_shift": 2},
+                [13, 14, 15, 16],
+            ),
+        ],
+    )
+    def test_nan_target_lags(self, model_kwargs, expected_forecast_idx):
+        clean, nan_series = self._make_nan_series()
+        model = LinearRegressionModel(**model_kwargs).fit(clean)
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_clean = model.historical_forecasts(clean, **kwargs)
+        hfc = model.historical_forecasts(nan_series, **kwargs)
+        expected_times = clean.time_index[expected_forecast_idx]
+        nan_mask = self._assert_nan_match(hfc, expected_times)
+        np.testing.assert_almost_equal(
+            hfc.values(copy=False)[~nan_mask],
+            hfc_clean.values(copy=False)[~nan_mask],
+        )
+
+    def test_nan_autoregressive_horizon(self):
+        clean, nan_series = self._make_nan_series()
+        model = LinearRegressionModel(lags=3, output_chunk_length=1).fit(clean)
+        hfc = model.historical_forecasts(
+            nan_series,
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=3,
+            last_points_only=False,
+            verbose=False,
+        )
+        affected = set(clean.time_index[11:15])
+        assert len(hfc) == 33
+        for fc in hfc:
+            values = fc.values(copy=False)
+            if fc.start_time() in affected:
+                assert np.isnan(values).all()
+            else:
+                assert not np.isnan(values).any()
+
+    def test_nan_probabilistic_and_likelihood_params(self):
+        clean, nan_series = self._make_nan_series()
+        expected_times = clean.time_index[11:15]
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        model = LinearRegressionModel(
+            lags=3, output_chunk_length=1, likelihood="gaussian"
+        ).fit(clean)
+        hfc = model.historical_forecasts(nan_series, num_samples=2, **kwargs)
+        values = hfc.all_values(copy=False)
+        assert values.shape == (len(hfc), 1, 2)
+        nan_mask = np.isnan(values).any(axis=(1, 2))
+        np.testing.assert_array_equal(nan_mask, hfc.time_index.isin(expected_times))
+        assert not np.isnan(values[~nan_mask]).any()
+
+        model = LinearRegressionModel(
+            lags=3,
+            output_chunk_length=1,
+            likelihood="quantile",
+            quantiles=[0.1, 0.5, 0.9],
+        ).fit(clean)
+        hfc = model.historical_forecasts(
+            nan_series, predict_likelihood_parameters=True, **kwargs
+        )
+        assert list(hfc.columns) == model.likelihood.component_names(series=clean)
+        nan_mask = np.isnan(hfc.values(copy=False)).any(axis=1)
+        np.testing.assert_array_equal(nan_mask, hfc.time_index.isin(expected_times))
+
+    def test_nan_backtest(self):
+        clean, nan_series = self._make_nan_series()
+        model = LinearRegressionModel(lags=3, output_chunk_length=1).fit(clean)
+        bt_clean = model.backtest(
+            clean,
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            metric=metrics.mae,
+            verbose=False,
+        )
+        for last_points_only in [True, False]:
+            bt = model.backtest(
+                nan_series,
+                start=5,
+                start_format="position",
+                retrain=False,
+                forecast_horizon=1,
+                last_points_only=last_points_only,
+                metric=metrics.mae,
+                verbose=False,
+            )
+            assert np.isfinite(bt)
+            np.testing.assert_allclose(bt, bt_clean, atol=1e-8)
+
+        # retraining model no longer raises on NaN inputs
+        bt_retrain = LinearRegressionModel(lags=3, output_chunk_length=1).backtest(
+            nan_series,
+            start=5,
+            start_format="position",
+            retrain=True,
+            forecast_horizon=1,
+            last_points_only=True,
+            metric=metrics.mae,
+            verbose=False,
+        )
+        assert np.isfinite(bt_retrain)
+        np.testing.assert_allclose(bt_retrain, bt_clean, atol=1e-8)
+
+    def test_nan_apply_globally(self):
+        clean, nan_series = self._make_nan_series()
+        other = clean + 10
+        model = LinearRegressionModel(lags=3, output_chunk_length=1).fit([
+            clean,
+            other,
+        ])
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            apply_globally=True,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_clean = model.historical_forecasts([clean, other], **kwargs)
+        hfc = model.historical_forecasts([nan_series, other], **kwargs)
+        assert len(hfc) == 2
+        expected_times = clean.time_index[11:15]
+        values_0 = hfc[0].values(copy=False)
+        nan_mask = np.isnan(values_0).any(axis=1)
+        np.testing.assert_array_equal(nan_mask, hfc[0].time_index.isin(expected_times))
+        assert not np.isnan(hfc[1].values(copy=False)).any()
+        np.testing.assert_almost_equal(
+            values_0[~nan_mask], hfc_clean[0].values(copy=False)[~nan_mask]
+        )
+        np.testing.assert_almost_equal(
+            hfc[1].values(copy=False), hfc_clean[1].values(copy=False)
+        )
+
+    def test_nan_local_model_behavior_unchanged(self):
+        clean, nan_series = self._make_nan_series()
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=True,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_clean = NaiveSeasonal(K=1).historical_forecasts(clean, **kwargs)
+        hfc = NaiveSeasonal(K=1).historical_forecasts(nan_series, **kwargs)
+        values = hfc.values(copy=False)
+        nan_mask = np.isnan(values).any(axis=1)
+        # local models are not masked: NaiveSeasonal only propagates its single NaN input lag
+        np.testing.assert_array_equal(
+            nan_mask, hfc.time_index.isin(clean.time_index[[11, 12]])
+        )
+        np.testing.assert_almost_equal(
+            values[~nan_mask], hfc_clean.values(copy=False)[~nan_mask]
+        )
+
+    @pytest.mark.skipif(not TORCH_AVAILABLE, reason="requires torch")
+    def test_nan_torch_model(self):
+        clean, nan_series = self._make_nan_series()
+        model = NLinearModel(
+            input_chunk_length=3,
+            output_chunk_length=1,
+            normalize=False,
+            n_epochs=1,
+            random_state=42,
+            **tfm_kwargs,
+        ).fit(clean)
+        kwargs = dict(
+            start=5,
+            start_format="position",
+            retrain=False,
+            forecast_horizon=1,
+            last_points_only=True,
+            verbose=False,
+        )
+        hfc_clean = model.historical_forecasts(clean, **kwargs)
+        hfc = model.historical_forecasts(nan_series, **kwargs)
+        values = hfc.values(copy=False)
+        nan_mask = np.isnan(values).any(axis=1)
+        np.testing.assert_array_equal(
+            nan_mask, hfc.time_index.isin(clean.time_index[11:15])
+        )
+        np.testing.assert_allclose(
+            values[~nan_mask],
+            hfc_clean.values(copy=False)[~nan_mask],
+            rtol=1e-5,
+            atol=1e-5,
+        )
